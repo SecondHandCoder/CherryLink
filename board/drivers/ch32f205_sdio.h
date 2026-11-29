@@ -113,7 +113,7 @@ typedef enum
 #define SDIO_FIFO_ADDRESS ((uint32_t) 0x40018080)
 
 /* Data transfer timeout in ms */
-#define SDIO_TRANS_TIMEOUT_MS ((uint32_t) 1000)
+#define SDIO_TRANS_TIMEOUT_MS ((uint32_t) 3000)
 #define SDIO_BLOCKSIZE        ((uint32_t) 512)
 
 /* SD card info */

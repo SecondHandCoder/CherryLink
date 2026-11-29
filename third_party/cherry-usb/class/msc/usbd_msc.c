@@ -1127,7 +1127,21 @@ static bool SCSI_CBWDecode(uint8_t busid, uint32_t nbytes)
                 ret = SCSI_write12(busid, NULL, 0);
                 break;
             case SCSI_CMD_VERIFY10:
-                ret = false;
+                if ((g_usbd_msc[busid].scsi_blk_nbr[g_usbd_msc[busid].cbw.bLUN] == 0U) ||
+                    g_usbd_msc[busid].popup) {
+                    g_usbd_msc[busid].media_changed = false;
+                    SCSI_SetSenseData(busid, SCSI_KCQNR_MEDIANOTPRESENT);
+                    ret = false;
+                } else if (g_usbd_msc[busid].media_changed) {
+                    g_usbd_msc[busid].media_changed = false;
+                    SCSI_SetSenseData(busid, SCSI_KCQUA_NOTREADYTOTRANSITION);
+                    ret = false;
+                } else if (g_usbd_msc[busid].cbw.dDataLength != 0U) {
+                    SCSI_SetSenseData(busid, SCSI_KCQIR_INVALIDCOMMAND);
+                    ret = false;
+                } else {
+                    ret = true;
+                }
                 break;
             case SCSI_CMD_SYNCHCACHE10:
                 if ((g_usbd_msc[busid].scsi_blk_nbr[g_usbd_msc[busid].cbw.bLUN] == 0U) ||
@@ -1202,14 +1216,19 @@ void mass_storage_bulk_out(uint8_t busid, uint8_t ep, uint32_t nbytes)
                     uint8_t done_idx = g_usbd_msc[busid].usb_buf_idx;
                     uint8_t lun = g_usbd_msc[busid].cbw.bLUN;
                     uint32_t blk_size = g_usbd_msc[busid].scsi_blk_size[lun];
+                    uint32_t rx_sectors = (blk_size != 0U) ? (nbytes / blk_size) : 0U;
                     g_usbd_msc[busid].usb_in_flight = 0U;
+                    if (g_usbd_msc[busid].usb_rem_sectors >= rx_sectors) {
+                        g_usbd_msc[busid].usb_rem_sectors -= rx_sectors;
+                    } else {
+                        g_usbd_msc[busid].usb_rem_sectors = 0U;
+                    }
                     if (g_usbd_msc[busid].xfer_err) {
                         usbd_msc_handle_write_error(busid);
                         return;
                     }
                     g_usbd_msc[busid].buf_nbytes[done_idx] = nbytes;
                     g_usbd_msc[busid].buf_ready[done_idx] = 1U;
-                    g_usbd_msc[busid].usb_rem_sectors -= (nbytes / blk_size);
                     g_usbd_msc[busid].usb_buf_idx ^= 1U;
                     usb_osal_mq_send(g_usbd_msc[busid].usbd_msc_mq, MSC_DATA_OUT);
                     uint8_t next_idx = g_usbd_msc[busid].usb_buf_idx;

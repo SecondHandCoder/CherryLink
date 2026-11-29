@@ -185,13 +185,17 @@ void sdio_trans_init(void)
  */
 void sdio_param_init(void)
 {
-    /* Max 8-bit CLKDIV = 255 (~560 kHz at 144 MHz HCLK), avoids overflowing into CLKEN. */
-    SDIO->CLKCR = (255U & SDIO_CLKCR_CLKDIV_MASK) | SDIO_CLKCR_NEGEDGE_RISE | SDIO_CLKCR_WIDBUS_1b;
+    /* Power on SDIO clock domain first, wait >= 7 HCLK / 3 SDIOCLK before CLKCR write. */
     SDIO->POWER = SDIO_POWER_PWRCTRL_ON;
-    SDIO->CLKCR |= SDIO_CLKCR_CLKEN;
+    rt_hw_us_delay(10);
+
+    /* Max 8-bit CLKDIV = 255 (~560 kHz at 144 MHz HCLK), enable clock in single write. */
+    SDIO->CLKCR = (255U & SDIO_CLKCR_CLKDIV_MASK) | SDIO_CLKCR_NEGEDGE_RISE | SDIO_CLKCR_WIDBUS_1b |
+                  SDIO_CLKCR_CLKEN;
     SDIO->ICR = SDIO_STATIC_FLAGS | SDIO_ICR_STBITERRC;
 
-    rt_thread_mdelay(2);
+    /* Deliver >74 clock cycles for reliable card power-on / hotplug entry. */
+    rt_thread_mdelay(5);
 }
 
 /**
@@ -199,8 +203,9 @@ void sdio_param_init(void)
  */
 void sdio_param_deinit(void)
 {
-    SDIO->POWER = 0;
     SDIO->CLKCR = 0;
+    rt_hw_us_delay(10);
+    SDIO->POWER = 0;
     SDIO->ARG = 0;
     SDIO->CMD = 0;
     SDIO->DTIMER = 0;
@@ -233,11 +238,11 @@ void sdio_set_clock(uint32_t freq_hz)
     if (clkdiv > 255U)
         clkdiv = 255U;
 
-    tmpreg = SDIO->CLKCR;
-    tmpreg &= ~(SDIO_CLKCR_CLKDIV_MASK | SDIO_CLKCR_CLKEN);
-    tmpreg |= (clkdiv & SDIO_CLKCR_CLKDIV_MASK);
+    tmpreg = SDIO->CLKCR & ~(SDIO_CLKCR_CLKDIV_MASK | SDIO_CLKCR_CLKEN);
     SDIO->CLKCR = tmpreg;
-    SDIO->CLKCR |= SDIO_CLKCR_CLKEN;
+    rt_hw_us_delay(5);
+    SDIO->CLKCR = tmpreg | (clkdiv & SDIO_CLKCR_CLKDIV_MASK) | SDIO_CLKCR_CLKEN;
+    rt_hw_us_delay(10);
 }
 
 /* Card-ready flag accessor */

@@ -50,10 +50,15 @@ static volatile SD_Error s_transfer_err;
 static uint8_t s_card_write_busy = 0U;
 static uint8_t s_sd_high_speed = 0U;
 static uint8_t s_probing_clk = 0U;
+static uint32_t s_sdio_cur_freq = 0U;
+static uint8_t s_hotplug_fail_count = 0U;
 static volatile sdio_stream_dir_t s_stream_dir = SDIO_STREAM_NONE;
 static uint32_t s_stream_next_lba = 0U;
 
 static SD_Error sdio_read_blocks_unlocked(uint8_t *buf, uint32_t start_block, uint32_t nblocks);
+static SD_Error sdio_write_blocks_unlocked(uint8_t *buf, uint32_t start_block, uint32_t nblocks);
+static SD_Error sdio_retry_xfer_unlocked(rt_bool_t is_write, uint8_t *buf, uint32_t sector,
+                                         uint32_t nblocks, SD_Error first_err);
 static void sdio_stream_abort_unlocked(void);
 
 /* Mutex serialising SDIO register/DMA access between the MSC thread
@@ -80,53 +85,69 @@ void usbd_msc_get_cap(uint8_t busid, uint8_t lun, uint32_t *block_num, uint32_t 
     *block_num = sdio_is_card_ready() ? g_sd_cardinfo.CardCapacity : 0;
 }
 
-int usbd_msc_sector_read(uint8_t busid, uint8_t lun, uint32_t sector, uint8_t *buffer, uint32_t length)
+int usbd_msc_sector_read(uint8_t busid, uint8_t lun, uint32_t sector, uint8_t *buffer,
+                         uint32_t length)
 {
+    SD_Error err;
+    uint32_t nblocks;
+
     (void)busid;
     (void)lun;
 
-    if ((length == 0) || (length % SDIO_BLOCKSIZE) != 0)
+    if ((length == 0U) || ((length % SDIO_BLOCKSIZE) != 0U))
     {
         SD_LOG("MSC RD invalid len=%lu lba=%lu\n",
-                   (unsigned long)length,
-                   (unsigned long)sector);
+               (unsigned long)length,
+               (unsigned long)sector);
         return -1;
     }
 
-    SD_Error err = sdio_read_blocks(buffer, sector, length / SDIO_BLOCKSIZE);
+    nblocks = length / SDIO_BLOCKSIZE;
+    rt_mutex_take(&s_sdio_mutex, RT_WAITING_FOREVER);
+    err = sdio_read_blocks_unlocked(buffer, sector, nblocks);
+    if (err != SD_OK)
+        err = sdio_retry_xfer_unlocked(RT_FALSE, buffer, sector, nblocks, err);
+    rt_mutex_release(&s_sdio_mutex);
     if (err != SD_OK)
     {
         SD_LOG("MSC RD err=%d lba=%lu len=%lu\n",
-                   (int)err,
-                   (unsigned long)sector,
-                   (unsigned long)length);
+               (int)err,
+               (unsigned long)sector,
+               (unsigned long)length);
         return -1;
     }
     return 0;
 }
 
-int usbd_msc_sector_write(uint8_t busid, uint8_t lun, uint32_t sector, uint8_t *buffer, uint32_t length)
+int usbd_msc_sector_write(uint8_t busid, uint8_t lun, uint32_t sector, uint8_t *buffer,
+                          uint32_t length)
 {
     SD_Error err;
+    uint32_t nblocks;
 
     (void)busid;
     (void)lun;
 
-    if ((length == 0) || (length % SDIO_BLOCKSIZE) != 0)
+    if ((length == 0U) || ((length % SDIO_BLOCKSIZE) != 0U))
     {
         SD_LOG("MSC WR invalid len=%lu lba=%lu\n",
-                   (unsigned long)length,
-                   (unsigned long)sector);
+               (unsigned long)length,
+               (unsigned long)sector);
         return -1;
     }
 
-    err = sdio_write_blocks(buffer, sector, length / SDIO_BLOCKSIZE);
+    nblocks = length / SDIO_BLOCKSIZE;
+    rt_mutex_take(&s_sdio_mutex, RT_WAITING_FOREVER);
+    err = sdio_write_blocks_unlocked(buffer, sector, nblocks);
+    if (err != SD_OK)
+        err = sdio_retry_xfer_unlocked(RT_TRUE, buffer, sector, nblocks, err);
+    rt_mutex_release(&s_sdio_mutex);
     if (err != SD_OK)
     {
         SD_LOG("MSC WR err=%d lba=%lu len=%lu\n",
-                   (int)err,
-                   (unsigned long)sector,
-                   (unsigned long)length);
+               (int)err,
+               (unsigned long)sector,
+               (unsigned long)length);
         return -1;
     }
     return 0;
@@ -208,72 +229,117 @@ void EXTI15_10_IRQHandler(void)
     rt_interrupt_leave();
 }
 
+/**
+ * @brief Debounce card-detect pin state over ~50 ms (5 consecutive 10 ms samples).
+ *
+ * @param expected_state  1 for inserted, 0 for removed.
+ * @retval RT_TRUE if the pin holds expected_state stably, RT_FALSE otherwise.
+ */
+static rt_bool_t usb_sdio_debounce_state(uint8_t expected_state)
+{
+    uint8_t stable_count = 0U;
+
+    for (uint8_t iter = 0U; iter < 20U; iter++)
+    {
+        uint8_t cur_state;
+
+        rt_thread_mdelay(10);
+        cur_state = usb_sdio_card_inserted() ? 1U : 0U;
+        if (cur_state == expected_state)
+        {
+            stable_count++;
+            if (stable_count >= 5U)
+                return RT_TRUE;
+        }
+        else
+        {
+            stable_count = 0U;
+        }
+    }
+
+    return RT_FALSE;
+}
+
+/**
+ * @brief Wait for card power/contacts to settle while checking every 20 ms that
+ *        the card remains inserted.
+ *
+ * @param settle_ms  Total settle time in milliseconds.
+ * @retval RT_TRUE if card stays inserted throughout, RT_FALSE if removed.
+ */
+static rt_bool_t usb_sdio_wait_settle_inserted(uint32_t settle_ms)
+{
+    uint32_t elapsed = 0U;
+
+    while (elapsed < settle_ms)
+    {
+        uint32_t step = (settle_ms - elapsed > 20U) ? 20U : (settle_ms - elapsed);
+
+        rt_thread_mdelay(step);
+        if (!usb_sdio_card_inserted())
+            return RT_FALSE;
+        elapsed += step;
+    }
+
+    return RT_TRUE;
+}
+
 static void usb_sdio_hot_plug_thread(void *arg)
 {
     (void)arg;
 
     while (1)
     {
-        if (rt_sem_take(usb_sdio_info.sdio_exti_sem, RT_WAITING_FOREVER) == RT_EOK)
+        (void)rt_sem_take(usb_sdio_info.sdio_exti_sem, rt_tick_from_millisecond(250));
+        while (rt_sem_trytake(usb_sdio_info.sdio_exti_sem) == RT_EOK)
         {
-            uint8_t stable_count = 0U;
-            uint8_t last_state = usb_sdio_card_inserted() ? 1U : 0U;
+        }
 
-            for (uint8_t iter = 0U; iter < 20U; iter++)
+        uint8_t cur_inserted = usb_sdio_card_inserted() ? 1U : 0U;
+
+        if ((cur_inserted == 0U) &&
+            ((usb_sdio_info.cd_status != 0U) || sdio_is_card_ready() ||
+             (s_hotplug_fail_count != 0U)))
+        {
+            if (usb_sdio_debounce_state(0U))
             {
-                uint8_t cur_state;
-
-                rt_thread_mdelay(10);
-                cur_state = usb_sdio_card_inserted() ? 1U : 0U;
-                if (cur_state == last_state)
-                {
-                    stable_count++;
-                    if (stable_count >= 5U)
-                        break;
-                }
-                else
-                {
-                    last_state = cur_state;
-                    stable_count = 1U;
-                }
+                usb_sdio_info.cd_status = 0U;
+                s_hotplug_fail_count = 0U;
+                sdio_deinit();
+                usbd_msc_update_cap(0);
+                SD_LOG("SD hotplug: removed\n");
             }
+        }
+        else if ((cur_inserted == 1U) && (!sdio_is_card_ready()) &&
+                 (s_hotplug_fail_count < 10U))
+        {
+            uint32_t settle_ms = (s_hotplug_fail_count == 0U) ? 150U : 200U;
 
-            while (rt_sem_trytake(usb_sdio_info.sdio_exti_sem) == RT_EOK)
+            if (!usb_sdio_debounce_state(1U))
+                continue;
+
+            if (!usb_sdio_wait_settle_inserted(settle_ms))
+                continue;
+
+            sdio_init();
+            if (sdio_is_card_ready())
             {
+                sdio_get_card_info();
+                usb_sdio_info.cd_status = 1U;
+                s_hotplug_fail_count = 0U;
+                usbd_msc_update_cap(0);
+                SD_LOG("SD hotplug: ready blk=%lu\n",
+                       (unsigned long)g_sd_cardinfo.CardCapacity);
             }
-
-            if ((stable_count >= 5U) && (last_state != usb_sdio_info.cd_status))
+            else
             {
-                usb_sdio_info.cd_status = last_state;
-                if (last_state == 1U)
-                {
-                    /* Allow card contacts/power to settle, then init SDIO with retries. */
-                    rt_thread_mdelay(100);
-                    for (uint8_t retry = 0U; retry < 3U; retry++)
-                    {
-                        if (!usb_sdio_card_inserted())
-                            break;
-                        sdio_init();
-                        if (sdio_is_card_ready())
-                            break;
-                        rt_thread_mdelay(100);
-                    }
-                    if (sdio_is_card_ready())
-                        sdio_get_card_info();
-                    else
-                        sdio_deinit();
-                    usbd_msc_update_cap(0);
-                }
-                else
-                {
-                    /* Card removed: deinit SDIO then clear MSC capacity. */
-                    sdio_deinit();
-                    usbd_msc_update_cap(0);
-                }
+                sdio_deinit();
+                usb_sdio_info.cd_status = 0U;
+                s_hotplug_fail_count++;
+                usbd_msc_update_cap(0);
+                SD_LOG("SD hotplug: init retry %u failed\n",
+                       (unsigned int)s_hotplug_fail_count);
             }
-
-            if ((usb_sdio_card_inserted() ? 1U : 0U) != usb_sdio_info.cd_status)
-                rt_sem_release(usb_sdio_info.sdio_exti_sem);
         }
     }
 }
@@ -320,14 +386,21 @@ void usb_sdcard_preinit(void)
     /* PA11 is the dedicated active-low card-detect pin (USB uses PB6/PB7). */
     if (usb_sdio_card_inserted())
     {
-        usb_sdio_info.cd_status = 1;
         sdio_init();
         if (sdio_is_card_ready())
+        {
+            usb_sdio_info.cd_status = 1U;
             sdio_get_card_info();
+        }
+        else
+        {
+            usb_sdio_info.cd_status = 0U;
+            sdio_deinit();
+        }
     }
     else
     {
-        usb_sdio_info.cd_status = 0;
+        usb_sdio_info.cd_status = 0U;
         sdio_set_card_ready(0);
     }
 }
@@ -345,7 +418,7 @@ void usb_sdcard_init(void)
     usb_sdio_info.sdio_exti_sem = rt_sem_create("sdio_exti", 0, RT_IPC_FLAG_FIFO);
     RT_ASSERT(usb_sdio_info.sdio_exti_sem != RT_NULL);
 
-    tid = rt_thread_create("sdio_hot_plug", usb_sdio_hot_plug_thread, RT_NULL, 768, 5, 10);
+    tid = rt_thread_create("sdio_hot_plug", usb_sdio_hot_plug_thread, RT_NULL, 1024, 5, 10);
     if (tid != RT_NULL)
         rt_thread_startup(tid);
 
@@ -425,6 +498,80 @@ void SDIO_DMA_IRQ_HANDLE(void)
     }
 
     rt_interrupt_leave();
+}
+
+/**
+ * @brief Wait for DMA/SDIO completion in 50 ms slices so card removal aborts fast.
+ *
+ * @param timeout_ms  Total timeout in milliseconds.
+ * @retval SD_OK on completion, SD_NOT_CONFIGURED if card removed, SD_DATA_TIMEOUT on timeout.
+ */
+static SD_Error sdio_wait_completion(uint32_t timeout_ms)
+{
+    uint32_t tick_start = rt_tick_get();
+    uint32_t total_ticks = rt_tick_from_millisecond(timeout_ms);
+    uint32_t slice_ticks = rt_tick_from_millisecond(50);
+
+    if (slice_ticks == 0U)
+        slice_ticks = 1U;
+
+    while (1)
+    {
+        uint32_t elapsed = rt_tick_get() - tick_start;
+        uint32_t remain;
+        uint32_t slice;
+
+        if (elapsed >= total_ticks)
+            return SD_DATA_TIMEOUT;
+
+        remain = total_ticks - elapsed;
+        slice = (remain > slice_ticks) ? slice_ticks : remain;
+        if (rt_completion_wait(&s_sdio_comp, (rt_int32_t)slice) == RT_EOK)
+            return SD_OK;
+
+        if (!s_probing_clk && !usb_sdio_card_inserted())
+            return SD_NOT_CONFIGURED;
+    }
+}
+
+/**
+ * @brief Step SDIO clock down one tier on CRC/FIFO/start-bit transfer errors.
+ *
+ * @retval RT_TRUE if clock was lowered, RT_FALSE if already at minimum fallback tier.
+ */
+static rt_bool_t sdio_step_down_clock_unlocked(void)
+{
+    static const uint32_t fallback_freqs[] = {36000000U, 24000000U, 18000000U, 12000000U};
+    uint32_t old_freq = s_sdio_cur_freq;
+    uint32_t next_freq = 0U;
+
+    if ((old_freq == 0U) || (old_freq > fallback_freqs[0]))
+    {
+        next_freq = fallback_freqs[0];
+    }
+    else
+    {
+        for (uint32_t i = 0U; i < sizeof(fallback_freqs) / sizeof(fallback_freqs[0]); i++)
+        {
+            if (fallback_freqs[i] < old_freq)
+            {
+                next_freq = fallback_freqs[i];
+                break;
+            }
+        }
+    }
+
+    if (next_freq == 0U)
+        return RT_FALSE;
+
+    sdio_set_clock(next_freq);
+    rt_hw_us_delay(50);
+    s_sdio_cur_freq = next_freq;
+    (void)old_freq;
+    SD_LOG("SDIO clk fallback: %lu -> %lu Hz\n",
+           (unsigned long)old_freq,
+           (unsigned long)next_freq);
+    return RT_TRUE;
 }
 
 /**
@@ -586,10 +733,14 @@ static SD_Error sdio_enable_wide_bus(uint32_t rca, uint8_t *sd_spec)
     if (err != SD_OK)
         return err;
 
-    SDIO->CLKCR &= ~SDIO_CLKCR_CLKEN;
-    SDIO->CLKCR &= ~SDIO_CLKCR_WIDBUS_MASK;
-    SDIO->CLKCR |= SDIO_CLKCR_WIDBUS_4b;
-    SDIO->CLKCR |= SDIO_CLKCR_CLKEN;
+    {
+        uint32_t clkcr = SDIO->CLKCR & ~(SDIO_CLKCR_CLKEN | SDIO_CLKCR_WIDBUS_MASK);
+
+        SDIO->CLKCR = clkcr;
+        rt_hw_us_delay(5);
+        SDIO->CLKCR = clkcr | SDIO_CLKCR_WIDBUS_4b | SDIO_CLKCR_CLKEN;
+        rt_hw_us_delay(10);
+    }
 
     return SD_OK;
 }
@@ -702,35 +853,43 @@ static SD_Error sdio_sdcard_config(void)
     uint32_t csd[4];
     uint8_t sd_spec = 0;
 
-    /* CMD0 - GO_IDLE_STATE (retry up to 74 times like demo) */
-    for (int i = 0; i < 74; i++)
+    /* CMD0 - GO_IDLE_STATE (send 3 times after hotplug settle so card enters IDLE reliably) */
+    err = SD_ERROR;
+    for (int i = 0; i < 3; i++)
     {
+        SD_Error cmd0_err;
+
         sdio_send_cmd(SD_CMD_GO_IDLE_STATE, SDIO_CMD_WAITRESP_NO, 0);
-        err = sdio_cmd_sent_wait(SDIO_CMD_TIMEOUT_MS);
-        if (err == SD_OK)
-            break;
+        cmd0_err = sdio_cmd_sent_wait(SDIO_CMD_TIMEOUT_MS);
+        if (cmd0_err == SD_OK)
+            err = SD_OK;
+        rt_thread_mdelay(2);
     }
     if (err != SD_OK)
     {
         SD_LOG("SDIO err step=CMD0 err=%d STA=%08lx\n", (int)err, (unsigned long)SDIO->STA);
         return err;
     }
-    rt_thread_mdelay(2);
 
-    /* CMD8 - SEND_IF_COND */
-    sdio_send_cmd(SD_CMD_HS_SEND_EXT_CSD, SDIO_CMD_WAITRESP_SHORT, SD_CHECK_PATTERN);
-    err = sdio_cmd_resp_wait(SDIO_CMD_TIMEOUT_MS);
-    if (err == SD_OK)
+    /* CMD8 - SEND_IF_COND (retry up to 3 times on timeout) */
+    for (int i = 0; i < 3; i++)
     {
-        resp = SDIO->RESP1;
-        if ((resp & 0xFF) != 0xAA)
+        sdio_send_cmd(SD_CMD_HS_SEND_EXT_CSD, SDIO_CMD_WAITRESP_SHORT, SD_CHECK_PATTERN);
+        err = sdio_cmd_resp_wait(SDIO_CMD_TIMEOUT_MS);
+        if (err == SD_OK)
         {
-            SD_LOG("SDIO err step=CMD8 err=%d STA=%08lx\n",
+            resp = SDIO->RESP1;
+            if ((resp & 0xFFU) != 0xAAU)
+            {
+                SD_LOG("SDIO err step=CMD8 err=%d STA=%08lx\n",
                        (int)SD_INVALID_VOLTRANGE,
                        (unsigned long)SDIO->STA);
-            return SD_INVALID_VOLTRANGE;
+                return SD_INVALID_VOLTRANGE;
+            }
+            sd_hcs = RT_TRUE;
+            break;
         }
-        sd_hcs = RT_TRUE;
+        rt_thread_mdelay(2);
     }
 
     /* ACMD41 loop */
@@ -890,36 +1049,59 @@ static SD_Error sdio_sdcard_config(void)
         s_sd_high_speed = 1U;
     }
 
-    SDIO->CLKCR |= SDIO_CLKCR_HWFC_EN;
-    if (s_sd_high_speed)
     {
-        static const uint32_t hs_freqs[] = {48000000U, 36000000U, 24000000U};
-        uint8_t *probe_buf = (uint8_t *)rt_malloc(SDIO_BLOCKSIZE);
-        uint32_t chosen_freq = 24000000U;
+        uint32_t clkcr = (SDIO->CLKCR & ~SDIO_CLKCR_NEGEDGE_MASK) |
+                         SDIO_CLKCR_NEGEDGE_RISE | SDIO_CLKCR_HWFC_EN;
+        SDIO->CLKCR = clkcr;
+        rt_hw_us_delay(10);
+    }
 
-        SDIO->CLKCR = (SDIO->CLKCR & ~SDIO_CLKCR_NEGEDGE_MASK) | SDIO_CLKCR_NEGEDGE_RISE;
+    {
+        static const uint32_t hs_freqs[] = {36000000U, 24000000U, 18000000U};
+        static const uint32_t sd_freqs[] = {24000000U, 18000000U, 12000000U};
+        const uint32_t *freqs = s_sd_high_speed ? hs_freqs : sd_freqs;
+        uint32_t chosen_freq = s_sd_high_speed ? 18000000U : 12000000U;
+        uint32_t probe_blocks = 2U;
+        uint8_t *probe_buf = (uint8_t *)rt_malloc(SDIO_BLOCKSIZE * 2U);
+
+        if (probe_buf == RT_NULL)
+        {
+            probe_blocks = 1U;
+            probe_buf = (uint8_t *)rt_malloc(SDIO_BLOCKSIZE);
+        }
+
         if (probe_buf != RT_NULL)
         {
             s_probing_clk = 1U;
-            for (uint32_t i = 0U; i < sizeof(hs_freqs) / sizeof(hs_freqs[0]); i++)
+            for (uint32_t i = 0U; i < 3U; i++)
             {
-                sdio_set_clock(hs_freqs[i]);
+                rt_bool_t ok = RT_TRUE;
+
+                sdio_set_clock(freqs[i]);
                 rt_thread_mdelay(2);
-                if (sdio_read_blocks_unlocked(probe_buf, 0U, 1U) == SD_OK)
+                for (uint32_t round = 0U; round < 4U; round++)
                 {
-                    chosen_freq = hs_freqs[i];
+                    if (sdio_read_blocks_unlocked(probe_buf, 0U, probe_blocks) != SD_OK)
+                    {
+                        ok = RT_FALSE;
+                        break;
+                    }
+                }
+                if (ok)
+                {
+                    chosen_freq = freqs[i];
                     break;
                 }
             }
             s_probing_clk = 0U;
             rt_free(probe_buf);
         }
+        else
+        {
+            chosen_freq = s_sd_high_speed ? 24000000U : 18000000U;
+        }
         sdio_set_clock(chosen_freq);
-    }
-    else
-    {
-        SDIO->CLKCR = (SDIO->CLKCR & ~SDIO_CLKCR_NEGEDGE_MASK) | SDIO_CLKCR_NEGEDGE_RISE;
-        sdio_set_clock(24000000U);
+        s_sdio_cur_freq = chosen_freq;
     }
     rt_thread_mdelay(5);
 
@@ -938,6 +1120,7 @@ void sdio_init(void)
     s_card_write_busy = 0U;
     s_sdio_rca = 0U;
     s_sd_high_speed = 0U;
+    s_sdio_cur_freq = 0U;
     g_sd_cardinfo.CardCapacity = 0U;
     sdio_set_card_ready(0);
 
@@ -947,8 +1130,10 @@ void sdio_init(void)
     sdio_param_deinit();
     rt_thread_mdelay(2);
 
+    NVIC_ClearPendingIRQ(SDIO_IRQ_VECTOR);
     NVIC_SetPriority(SDIO_IRQ_VECTOR, 9);
     NVIC_EnableIRQ(SDIO_IRQ_VECTOR);
+    NVIC_ClearPendingIRQ(SDIO_DMA_IRQ_VECTOR);
     NVIC_SetPriority(SDIO_DMA_IRQ_VECTOR, 9);
     NVIC_EnableIRQ(SDIO_DMA_IRQ_VECTOR);
 
@@ -980,6 +1165,7 @@ void sdio_deinit(void)
     if (s_card_write_busy && sdio_is_card_ready() && usb_sdio_card_inserted())
         (void)sdio_wait_card_ready();
     s_card_write_busy = 0U;
+    s_sdio_cur_freq = 0U;
     sdio_set_card_ready(0);
     g_sd_cardinfo.CardCapacity = 0U;
     NVIC_DisableIRQ(SDIO_DMA_IRQ_VECTOR);
@@ -1013,10 +1199,10 @@ void sdio_get_card_info(void)
 static SD_Error sdio_read_blocks_unlocked(uint8_t *buf, uint32_t start_block, uint32_t nblocks)
 {
     SD_Error err;
+    SD_Error wait_err;
     uint32_t total_bytes;
     uint32_t dma_count;
     uint32_t addr;
-    rt_err_t wait_ret;
     rt_bool_t dma_timeout = RT_FALSE;
 
     if (!sdio_is_card_ready() && !s_probing_clk)
@@ -1056,13 +1242,11 @@ static SD_Error sdio_read_blocks_unlocked(uint8_t *buf, uint32_t start_block, ui
     SDIO_DMA_CHANNEL->MADDR = (uint32_t)buf;
 
     SDIO->ICR = SDIO_ALL_DATA_FLAGS;
-    SDIO_DMA_CHANNEL->CFGR |= DMA_CFGR1_EN;
-
     rt_completion_init(&s_sdio_comp);
     s_transfer_err = SD_OK;
     SDIO->MASK = SDIO_STA_DATAEND | SDIO_STA_DCRCFAIL | SDIO_STA_DTIMEOUT | SDIO_STA_RXOVERR |
                  SDIO_STA_STBITERR;
-
+    SDIO_DMA_CHANNEL->CFGR |= DMA_CFGR1_EN;
     SDIO->DCTRL |= SDIO_DCTRL_DTEN;
 
     if (nblocks > 1)
@@ -1090,9 +1274,9 @@ static SD_Error sdio_read_blocks_unlocked(uint8_t *buf, uint32_t start_block, ui
         return err;
     }
 
-    wait_ret = rt_completion_wait(&s_sdio_comp, rt_tick_from_millisecond(SDIO_TRANS_TIMEOUT_MS));
+    wait_err = sdio_wait_completion(SDIO_TRANS_TIMEOUT_MS);
 
-    if ((wait_ret == RT_EOK) && (s_transfer_err == SD_OK))
+    if ((wait_err == SD_OK) && (s_transfer_err == SD_OK))
     {
         uint32_t dma_tick = rt_tick_get();
         uint32_t dma_wait_ticks = rt_tick_from_millisecond(10);
@@ -1111,7 +1295,13 @@ static SD_Error sdio_read_blocks_unlocked(uint8_t *buf, uint32_t start_block, ui
     SDIO->DCTRL = 0;
     SDIO->MASK = 0;
 
-    if ((wait_ret != RT_EOK) || dma_timeout)
+    if (wait_err == SD_NOT_CONFIGURED)
+    {
+        SDIO->ICR = SDIO_ALL_DATA_FLAGS;
+        return SD_NOT_CONFIGURED;
+    }
+
+    if ((wait_err != SD_OK) || dma_timeout)
     {
         if (!s_probing_clk)
         {
@@ -1191,9 +1381,9 @@ SD_Error sdio_read_blocks(uint8_t *buf, uint32_t start_block, uint32_t nblocks)
 static SD_Error sdio_write_blocks_unlocked(uint8_t *buf, uint32_t start_block, uint32_t nblocks)
 {
     SD_Error err;
+    SD_Error wait_err;
     uint32_t total_bytes;
     uint32_t addr;
-    rt_err_t wait_ret;
 
     if (!sdio_is_card_ready())
         return SD_NOT_CONFIGURED;
@@ -1242,6 +1432,10 @@ static SD_Error sdio_write_blocks_unlocked(uint8_t *buf, uint32_t start_block, u
 
     SDIO->ICR = SDIO_ALL_DATA_FLAGS;
     DMA2->INTFCR = DMA_CGIF4;
+    rt_completion_init(&s_sdio_comp);
+    s_transfer_err = SD_OK;
+    SDIO->MASK = SDIO_STA_DATAEND | SDIO_STA_DCRCFAIL | SDIO_STA_DTIMEOUT | SDIO_STA_TXUNDERR |
+                 SDIO_STA_STBITERR;
 
     SDIO_DMA_CHANNEL->CFGR =
         DMA_CFGR1_DIR | DMA_CFGR1_MINC | DMA_CFGR1_MSIZE_1 | DMA_CFGR1_PSIZE_1 | DMA_CFGR1_PL;
@@ -1250,24 +1444,25 @@ static SD_Error sdio_write_blocks_unlocked(uint8_t *buf, uint32_t start_block, u
     SDIO_DMA_CHANNEL->MADDR = (uint32_t)buf;
     SDIO_DMA_CHANNEL->CFGR |= DMA_CFGR1_EN;
 
-    rt_completion_init(&s_sdio_comp);
-    s_transfer_err = SD_OK;
-    SDIO->MASK = SDIO_STA_DATAEND | SDIO_STA_DCRCFAIL | SDIO_STA_DTIMEOUT | SDIO_STA_TXUNDERR |
-                 SDIO_STA_STBITERR;
-
     SDIO->DTIMER = SDIO_DATATIMEOUT;
     SDIO->DLEN = total_bytes;
     SDIO->DCTRL = SDIO_DCTRL_DTDIR_CTRL2CARD | SDIO_DCTRL_DMAEN |
                   SDIO_DCTRL_DBLOCKSIZE_VALUE(SDIO_BLOCK_SIZE_VALUE) | SDIO_DCTRL_DTMODE_BLOCK |
                   SDIO_DCTRL_DTEN;
 
-    wait_ret = rt_completion_wait(&s_sdio_comp, rt_tick_from_millisecond(SDIO_TRANS_TIMEOUT_MS));
+    wait_err = sdio_wait_completion(SDIO_TRANS_TIMEOUT_MS);
 
     SDIO_DMA_CHANNEL->CFGR &= ~DMA_CFGR1_EN;
     SDIO->DCTRL = 0;
     SDIO->MASK = 0;
 
-    if (wait_ret != RT_EOK)
+    if (wait_err == SD_NOT_CONFIGURED)
+    {
+        SDIO->ICR = SDIO_ALL_DATA_FLAGS;
+        return SD_NOT_CONFIGURED;
+    }
+
+    if (wait_err != SD_OK)
     {
         SD_LOG("WR fail: lba=%lu n=%lu err=%d STA=%08lx DCOUNT=%lu DMA=%lu\n",
                (unsigned long)start_block,
@@ -1360,6 +1555,112 @@ static void sdio_stream_abort_unlocked(void)
 }
 
 /**
+ * @brief Recover SD card from lingering data/rcv/prg state after a failed chunk.
+ *
+ * @retval SD_OK if card returned to TRAN READY_FOR_DATA, SD_NOT_CONFIGURED if removed.
+ */
+static SD_Error sdio_recover_card_state_unlocked(void)
+{
+    SD_Error err;
+    uint32_t tick_start = rt_tick_get();
+    uint32_t busy_timeout = rt_tick_from_millisecond(SDIO_TRANS_TIMEOUT_MS);
+
+    sdio_stream_abort_unlocked();
+    if (!usb_sdio_card_inserted())
+        return SD_NOT_CONFIGURED;
+
+    while ((PERIPHERAL_GPIO_SDIO_D0_IDX->INDR & (1U << PERIPHERAL_GPIO_SDIO_D0_BIT)) == 0U)
+    {
+        if (!usb_sdio_card_inserted())
+            return SD_NOT_CONFIGURED;
+        if ((rt_tick_get() - tick_start) >= busy_timeout)
+            break;
+        rt_thread_mdelay(1);
+    }
+
+    sdio_send_cmd(SD_CMD_SEND_STATUS, SDIO_CMD_WAITRESP_SHORT, s_sdio_rca);
+    if (sdio_cmd_resp_wait(SDIO_CMD_TIMEOUT_MS) == SD_OK)
+    {
+        uint32_t state = (SDIO->RESP1 >> 9) & 0x0FU;
+
+        if ((state == 5U) || (state == 6U))
+        {
+            sdio_send_cmd(SD_CMD_STOP_TRANSMISSION, SDIO_CMD_WAITRESP_SHORT, 0);
+            (void)sdio_cmd_resp_wait(SDIO_CMD_TIMEOUT_MS);
+        }
+    }
+
+    err = sdio_wait_card_ready();
+    if (err == SD_OK)
+    {
+        sdio_send_cmd(SD_CMD_SEND_STATUS, SDIO_CMD_WAITRESP_SHORT, s_sdio_rca);
+        if (sdio_cmd_resp_wait(SDIO_CMD_TIMEOUT_MS) == SD_OK)
+        {
+            uint32_t state = (SDIO->RESP1 >> 9) & 0x0FU;
+
+            if ((state == 5U) || (state == 6U))
+            {
+                sdio_send_cmd(SD_CMD_STOP_TRANSMISSION, SDIO_CMD_WAITRESP_SHORT, 0);
+                (void)sdio_cmd_resp_wait(SDIO_CMD_TIMEOUT_MS);
+                err = sdio_wait_card_ready();
+            }
+        }
+    }
+
+    s_card_write_busy = 0U;
+    return err;
+}
+
+/**
+ * @brief Return RT_TRUE when an error warrants stepping down SDIO bus frequency.
+ */
+static rt_bool_t sdio_need_clk_step_down(SD_Error err)
+{
+    return (err == SD_DATA_CRC_FAIL) || (err == SD_TX_UNDERRUN) || (err == SD_RX_OVERRUN) ||
+           (err == SD_START_BIT_ERR) || (err == SD_CMD_CRC_FAIL);
+}
+
+/**
+ * @brief Retry a failed block read/write up to 3 times with card recovery and clock fallback.
+ */
+static SD_Error sdio_retry_xfer_unlocked(rt_bool_t is_write, uint8_t *buf, uint32_t sector,
+                                         uint32_t nblocks, SD_Error first_err)
+{
+    SD_Error err = first_err;
+
+    if (!sdio_is_card_ready() || !usb_sdio_card_inserted() || (first_err == SD_NOT_CONFIGURED))
+        return first_err;
+
+    for (uint8_t retry = 0U; retry < 3U; retry++)
+    {
+        SD_Error rec_err;
+
+        if (sdio_need_clk_step_down(err))
+            (void)sdio_step_down_clock_unlocked();
+
+        rec_err = sdio_recover_card_state_unlocked();
+        if (rec_err == SD_NOT_CONFIGURED)
+            return SD_NOT_CONFIGURED;
+
+        SD_LOG("SDIO %s retry %u lba=%lu n=%lu prev_err=%d\n",
+               is_write ? "WR" : "RD",
+               (unsigned int)(retry + 1U),
+               (unsigned long)sector,
+               (unsigned long)nblocks,
+               (int)err);
+
+        err = is_write ? sdio_write_blocks_unlocked(buf, sector, nblocks)
+                       : sdio_read_blocks_unlocked(buf, sector, nblocks);
+        if (err == SD_OK)
+            return SD_OK;
+        if (!sdio_is_card_ready() || !usb_sdio_card_inserted() || (err == SD_NOT_CONFIGURED))
+            return SD_NOT_CONFIGURED;
+    }
+
+    return err;
+}
+
+/**
  * @brief Map latched SDIO data error status bits to an SD_Error code.
  */
 static SD_Error sdio_sta_to_err(uint32_t sta)
@@ -1380,13 +1681,14 @@ static SD_Error sdio_sta_to_err(uint32_t sta)
 /**
  * @brief Execute one chunk of a continuous CMD18 read stream using HWFC_EN and DMA2 IRQ.
  */
-static SD_Error sdio_stream_read_chunk_unlocked(uint8_t *buf, uint32_t start_block, uint32_t nblocks,
-                                                uint32_t total_sectors, bool is_first, bool is_last)
+static SD_Error sdio_stream_read_chunk_unlocked(uint8_t *buf, uint32_t start_block,
+                                                uint32_t nblocks, uint32_t total_sectors,
+                                                bool is_first, bool is_last)
 {
     SD_Error err;
+    SD_Error wait_err;
     uint32_t chunk_bytes;
     uint32_t dma_cfgr;
-    rt_err_t wait_ret;
     rt_bool_t dma_timeout = RT_FALSE;
 
     if (!sdio_is_card_ready())
@@ -1412,7 +1714,8 @@ static SD_Error sdio_stream_read_chunk_unlocked(uint8_t *buf, uint32_t start_blo
 
     if (is_first)
     {
-        uint32_t addr = (g_sd_cardinfo.CardType == 1) ? start_block : (start_block * SDIO_BLOCKSIZE);
+        uint32_t addr =
+            (g_sd_cardinfo.CardType == 1) ? start_block : (start_block * SDIO_BLOCKSIZE);
 
         sdio_stream_abort_unlocked();
         if (s_card_write_busy)
@@ -1438,11 +1741,10 @@ static SD_Error sdio_stream_read_chunk_unlocked(uint8_t *buf, uint32_t start_blo
         SDIO_DMA_CHANNEL->PADDR = SDIO_FIFO_ADDRESS;
         SDIO_DMA_CHANNEL->MADDR = (uint32_t)buf;
         SDIO->ICR = SDIO_ALL_DATA_FLAGS;
-        SDIO_DMA_CHANNEL->CFGR |= DMA_CFGR1_EN;
-
         rt_completion_init(&s_sdio_comp);
         s_transfer_err = SD_OK;
         SDIO->MASK = SDIO_STA_DCRCFAIL | SDIO_STA_DTIMEOUT | SDIO_STA_RXOVERR | SDIO_STA_STBITERR;
+        SDIO_DMA_CHANNEL->CFGR |= DMA_CFGR1_EN;
         SDIO->DCTRL |= SDIO_DCTRL_DTEN;
 
         sdio_send_cmd(SD_CMD_READ_MULT_BLOCK, SDIO_CMD_WAITRESP_SHORT, addr);
@@ -1489,9 +1791,9 @@ static SD_Error sdio_stream_read_chunk_unlocked(uint8_t *buf, uint32_t start_blo
         SDIO_DMA_CHANNEL->CFGR |= DMA_CFGR1_EN;
     }
 
-    wait_ret = rt_completion_wait(&s_sdio_comp, rt_tick_from_millisecond(SDIO_TRANS_TIMEOUT_MS));
+    wait_err = sdio_wait_completion(SDIO_TRANS_TIMEOUT_MS);
 
-    if ((wait_ret == RT_EOK) && (s_transfer_err == SD_OK) && is_last)
+    if ((wait_err == SD_OK) && (s_transfer_err == SD_OK) && is_last)
     {
         uint32_t dma_tick = rt_tick_get();
         uint32_t dma_wait_ticks = rt_tick_from_millisecond(10);
@@ -1509,7 +1811,17 @@ static SD_Error sdio_stream_read_chunk_unlocked(uint8_t *buf, uint32_t start_blo
     SDIO_DMA_CHANNEL->CFGR &= ~(DMA_CFGR1_EN | DMA_CFGR1_TCIE | DMA_CFGR1_TEIE);
     DMA2->INTFCR = DMA_CGIF4;
 
-    if ((wait_ret != RT_EOK) || dma_timeout)
+    if (wait_err == SD_NOT_CONFIGURED)
+    {
+        SDIO->MASK = 0;
+        SDIO->DCTRL = 0;
+        SDIO->ICR = SDIO_ALL_DATA_FLAGS;
+        s_stream_dir = SDIO_STREAM_NONE;
+        s_stream_next_lba = 0U;
+        return SD_NOT_CONFIGURED;
+    }
+
+    if ((wait_err != SD_OK) || dma_timeout)
     {
         SD_LOG("RD stream fail: lba=%lu n=%lu STA=%08lx DCOUNT=%lu DMA=%lu\n",
                (unsigned long)start_block,
@@ -1552,13 +1864,14 @@ static SD_Error sdio_stream_read_chunk_unlocked(uint8_t *buf, uint32_t start_blo
 /**
  * @brief Execute one chunk of a continuous ACMD23+CMD25 write stream using HWFC_EN and DMA2 IRQ.
  */
-static SD_Error sdio_stream_write_chunk_unlocked(uint8_t *buf, uint32_t start_block, uint32_t nblocks,
-                                                 uint32_t total_sectors, bool is_first, bool is_last)
+static SD_Error sdio_stream_write_chunk_unlocked(uint8_t *buf, uint32_t start_block,
+                                                 uint32_t nblocks, uint32_t total_sectors,
+                                                 bool is_first, bool is_last)
 {
     SD_Error err;
+    SD_Error wait_err;
     uint32_t chunk_bytes;
     uint32_t dma_cfgr;
-    rt_err_t wait_ret;
 
     if (!sdio_is_card_ready())
         return SD_NOT_CONFIGURED;
@@ -1583,7 +1896,8 @@ static SD_Error sdio_stream_write_chunk_unlocked(uint8_t *buf, uint32_t start_bl
 
     if (is_first)
     {
-        uint32_t addr = (g_sd_cardinfo.CardType == 1) ? start_block : (start_block * SDIO_BLOCKSIZE);
+        uint32_t addr =
+            (g_sd_cardinfo.CardType == 1) ? start_block : (start_block * SDIO_BLOCKSIZE);
 
         sdio_stream_abort_unlocked();
         if (s_card_write_busy)
@@ -1617,15 +1931,15 @@ static SD_Error sdio_stream_write_chunk_unlocked(uint8_t *buf, uint32_t start_bl
 
         SDIO->ICR = SDIO_ALL_DATA_FLAGS;
         DMA2->INTFCR = DMA_CGIF4;
+        rt_completion_init(&s_sdio_comp);
+        s_transfer_err = SD_OK;
+        SDIO->MASK = SDIO_STA_DCRCFAIL | SDIO_STA_DTIMEOUT | SDIO_STA_TXUNDERR | SDIO_STA_STBITERR;
         SDIO_DMA_CHANNEL->CFGR = dma_cfgr;
         SDIO_DMA_CHANNEL->CNTR = (uint16_t)(chunk_bytes / 4U);
         SDIO_DMA_CHANNEL->PADDR = SDIO_FIFO_ADDRESS;
         SDIO_DMA_CHANNEL->MADDR = (uint32_t)buf;
         SDIO_DMA_CHANNEL->CFGR |= DMA_CFGR1_EN;
 
-        rt_completion_init(&s_sdio_comp);
-        s_transfer_err = SD_OK;
-        SDIO->MASK = SDIO_STA_DCRCFAIL | SDIO_STA_DTIMEOUT | SDIO_STA_TXUNDERR | SDIO_STA_STBITERR;
         SDIO->DTIMER = SDIO_DATATIMEOUT;
         SDIO->DLEN = total_sectors * SDIO_BLOCKSIZE;
         SDIO->DCTRL = SDIO_DCTRL_DTDIR_CTRL2CARD | SDIO_DCTRL_DMAEN |
@@ -1659,12 +1973,22 @@ static SD_Error sdio_stream_write_chunk_unlocked(uint8_t *buf, uint32_t start_bl
         SDIO_DMA_CHANNEL->CFGR |= DMA_CFGR1_EN;
     }
 
-    wait_ret = rt_completion_wait(&s_sdio_comp, rt_tick_from_millisecond(SDIO_TRANS_TIMEOUT_MS));
+    wait_err = sdio_wait_completion(SDIO_TRANS_TIMEOUT_MS);
 
     SDIO_DMA_CHANNEL->CFGR &= ~(DMA_CFGR1_EN | DMA_CFGR1_TCIE | DMA_CFGR1_TEIE);
     DMA2->INTFCR = DMA_CGIF4;
 
-    if (wait_ret != RT_EOK)
+    if (wait_err == SD_NOT_CONFIGURED)
+    {
+        SDIO->MASK = 0;
+        SDIO->DCTRL = 0;
+        SDIO->ICR = SDIO_ALL_DATA_FLAGS;
+        s_stream_dir = SDIO_STREAM_NONE;
+        s_stream_next_lba = 0U;
+        return SD_NOT_CONFIGURED;
+    }
+
+    if (wait_err != SD_OK)
     {
         SD_LOG("WR stream fail: lba=%lu n=%lu STA=%08lx DCOUNT=%lu DMA=%lu\n",
                (unsigned long)start_block,
@@ -1707,9 +2031,11 @@ static SD_Error sdio_stream_write_chunk_unlocked(uint8_t *buf, uint32_t start_bl
 }
 
 int usbd_msc_sector_read_stream(uint8_t busid, uint8_t lun, uint32_t sector, uint8_t *buffer,
-                                uint32_t length, uint32_t total_sectors, bool is_first, bool is_last)
+                                uint32_t length, uint32_t total_sectors, bool is_first,
+                                bool is_last)
 {
     SD_Error err;
+    uint32_t nblocks;
 
     (void)busid;
     (void)lun;
@@ -1722,13 +2048,16 @@ int usbd_msc_sector_read_stream(uint8_t busid, uint8_t lun, uint32_t sector, uin
         return -1;
     }
 
+    nblocks = length / SDIO_BLOCKSIZE;
     rt_mutex_take(&s_sdio_mutex, RT_WAITING_FOREVER);
     err = sdio_stream_read_chunk_unlocked(buffer,
                                           sector,
-                                          length / SDIO_BLOCKSIZE,
+                                          nblocks,
                                           total_sectors,
                                           is_first,
                                           is_last);
+    if (err != SD_OK)
+        err = sdio_retry_xfer_unlocked(RT_FALSE, buffer, sector, nblocks, err);
     rt_mutex_release(&s_sdio_mutex);
     if (err != SD_OK)
     {
@@ -1746,6 +2075,7 @@ int usbd_msc_sector_write_stream(uint8_t busid, uint8_t lun, uint32_t sector, ui
                                  bool is_last)
 {
     SD_Error err;
+    uint32_t nblocks;
 
     (void)busid;
     (void)lun;
@@ -1758,13 +2088,16 @@ int usbd_msc_sector_write_stream(uint8_t busid, uint8_t lun, uint32_t sector, ui
         return -1;
     }
 
+    nblocks = length / SDIO_BLOCKSIZE;
     rt_mutex_take(&s_sdio_mutex, RT_WAITING_FOREVER);
     err = sdio_stream_write_chunk_unlocked(buffer,
                                            sector,
-                                           length / SDIO_BLOCKSIZE,
+                                           nblocks,
                                            total_sectors,
                                            is_first,
                                            is_last);
+    if (err != SD_OK)
+        err = sdio_retry_xfer_unlocked(RT_TRUE, buffer, sector, nblocks, err);
     rt_mutex_release(&s_sdio_mutex);
     if (err != SD_OK)
     {

@@ -202,9 +202,9 @@ int usbd_ep_is_stalled(uint8_t busid, const uint8_t ep, uint8_t *stalled)
     uint8_t ep_idx = USB_EP_GET_IDX(ep);
 
     if (USB_EP_DIR_IS_OUT(ep)) {
-        *stalled = USB_GET_RX_CTRL(ep_idx) & USBHS_EP_R_RES_STALL ? 1 : 0;
+        *stalled = ((USB_GET_RX_CTRL(ep_idx) & USBHS_EP_R_RES_MASK) == USBHS_EP_R_RES_STALL) ? 1 : 0;
     } else {
-        *stalled = USB_GET_TX_CTRL(ep_idx) & USBHS_EP_T_RES_STALL ? 1 : 0;
+        *stalled = ((USB_GET_TX_CTRL(ep_idx) & USBHS_EP_T_RES_MASK) == USBHS_EP_T_RES_STALL) ? 1 : 0;
     }
     return 0;
 }
