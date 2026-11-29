@@ -49,9 +49,11 @@
 #ifdef __BUILD_BOOT__
 #define DAP_UART  0U ///< DAP UART:  1 = available, 0 = not available.
 #define DAP_UDISK 0U ///< DAP UDISK: 1 = available, 0 = not available.
+#define DAP_PROG  0U ///< DAP PROG:  1 = available, 0 = not available.
 #else
 #define DAP_UART  1U ///< DAP UART:  1 = available, 0 = not available.
 #define DAP_UDISK 1U ///< DAP UDISK: 1 = available, 0 = not available.
+#define DAP_PROG  1U ///< DAP PROG:  1 = available, 0 = not available.
 #endif
 
 // LED

@@ -112,6 +112,7 @@
 #define DAP_PORT_DISABLED   0U // Port Disabled (I/O pins in High-Z)
 #define DAP_PORT_SWD        1U // SWD Port (SWCLK, SWDIO) + nRESET
 #define DAP_PORT_JTAG       2U // JTAG Port (TCK, TMS, TDI, TDO, nTRST) + nRESET
+#define DAP_PORT_PROG       3U // SPI/I2C/Microwire Programmer Port
 
 // DAP SWJ Pins
 #define DAP_SWJ_SWCLK_TCK 0 // SWCLK/TCK
@@ -208,6 +209,10 @@ extern "C"
     extern void dap_do_abort(void);
     extern void dap_init(void);
     extern uint16_t dap_request_handler(uint8_t *request, uint8_t *response, uint16_t pkt_size);
+#if (DAP_PROG != 0)
+    extern void dap_enter_prog_port(void);
+    extern void dap_exit_prog_port(void);
+#endif
 
 #ifdef __cplusplus
 }

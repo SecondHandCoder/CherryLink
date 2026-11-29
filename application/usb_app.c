@@ -34,6 +34,7 @@ static void usbd_event_handler(uint8_t busid, uint8_t event)
     {
         case USBD_EVENT_RESET:
         case USBD_EVENT_DISCONNECTED:
+            usb_dap_usb_reset();
 #if (DAP_UART != 0)
             usb_cdc_usb_reset();
 #endif

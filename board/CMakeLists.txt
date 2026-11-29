@@ -36,6 +36,7 @@ set(BOARD_APP_COMMON_SOURCES
     drivers/ch32f205_backup.c
     drivers/ch32f205_clk.c
     drivers/ch32f205_dap.c
+    drivers/ch32f205_prog_bus.c
     drivers/ch32f205_sdio.c
     drivers/ch32f205_time.c
     drivers/ch32f205_cdc_uart.c

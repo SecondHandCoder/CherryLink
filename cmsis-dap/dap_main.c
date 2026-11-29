@@ -16,6 +16,9 @@
 #include "dap_vendor.h"
 #include "ch32f205_dap.h"
 #include "ch32f205_time.h"
+#if (DAP_PROG != 0)
+#include "prog_main.h"
+#endif
 
 #ifndef MIN
 #define MIN(a, b) (((a) < (b)) ? (a) : (b))
@@ -206,6 +209,11 @@ static void port_deinit(uint8_t port)
             dap_jtag_deinit();
             break;
 #endif
+#if (DAP_PROG != 0)
+        case DAP_PORT_PROG:
+            prog_force_exit();
+            break;
+#endif
         default:
             break;
     }
@@ -249,7 +257,37 @@ static void port_io_reconfig(uint8_t port)
 void dap_do_abort(void)
 {
     dap_info.do_abort = true;
+#if (DAP_PROG != 0)
+    prog_do_abort();
+#endif
 }
+
+#if (DAP_PROG != 0)
+/**
+ * @brief Release any active SWD/JTAG port and reserve CN1 for the programmer.
+ */
+void dap_enter_prog_port(void)
+{
+    if ((dap_info.port == DAP_PORT_SWD) || (dap_info.port == DAP_PORT_JTAG))
+    {
+        port_deinit(dap_info.port);
+    }
+    dap_info.port = DAP_PORT_PROG;
+    dap_info.port_io_need_reconfig = true;
+}
+
+/**
+ * @brief Release programmer ownership on DAP port state.
+ */
+void dap_exit_prog_port(void)
+{
+    if (dap_info.port == DAP_PORT_PROG)
+    {
+        dap_info.port = DAP_PORT_DISABLED;
+        dap_info.port_io_need_reconfig = true;
+    }
+}
+#endif
 
 /**
  * @brief DAP init, timestamp, parameters, port init.
@@ -1892,6 +1930,12 @@ uint16_t dap_request_handler(uint8_t *request, uint8_t *response, uint16_t pkt_s
                                                       response + dap_transfer.resp_ptr,
                                                       cmd_id,
                                                       pkt_size - dap_transfer.resp_ptr);
+#if (DAP_PROG != 0)
+            if (ret == PROG_STREAM_HANDLED)
+            {
+                return 0U;
+            }
+#endif
             if (ret == 0U)
             {
                 goto fault;

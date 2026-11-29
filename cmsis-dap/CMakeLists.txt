@@ -15,6 +15,7 @@ set(CMSIS_DAP_SOURCES
 add_library(cmsis_dap_debug OBJECT ${CMSIS_DAP_SOURCES})
 target_link_libraries(cmsis_dap_debug PRIVATE
     cmsis_dap_headers
+    prog_headers
     board_device
     board_drivers_headers
     cherryusb_app_headers
@@ -27,6 +28,7 @@ target_link_libraries(cmsis_dap_debug PRIVATE
 add_library(cmsis_dap_release OBJECT ${CMSIS_DAP_SOURCES})
 target_link_libraries(cmsis_dap_release PRIVATE
     cmsis_dap_headers
+    prog_headers
     board_device
     board_drivers_headers
     cherryusb_app_headers

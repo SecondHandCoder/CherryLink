@@ -11,7 +11,7 @@ set(APP_SOURCES
 
 set(_app_lds "${CMAKE_SOURCE_DIR}/linker/CherryLinkApp.lds")
 
-function(cherrylink_define_app_target target_name profile_target startup_obj board_obj dap_obj usb_obj rtos_obj)
+function(cherrylink_define_app_target target_name profile_target startup_obj board_obj dap_obj prog_obj usb_obj rtos_obj)
     add_executable(${target_name} ${APP_SOURCES})
 
     target_include_directories(${target_name} PRIVATE
@@ -22,6 +22,7 @@ function(cherrylink_define_app_target target_name profile_target startup_obj boa
         ${startup_obj}
         ${board_obj}
         ${dap_obj}
+        ${prog_obj}
         ${usb_obj}
         ${rtos_obj}
         board_device
@@ -29,6 +30,7 @@ function(cherrylink_define_app_target target_name profile_target startup_obj boa
         board_rtos_headers
         startup_headers
         cmsis_dap_headers
+        prog_headers
         cherryusb_app_headers
         rtthread_headers
         cmsis_core
@@ -53,6 +55,7 @@ cherrylink_define_app_target(
     startup_app_debug
     board_app_debug
     cmsis_dap_debug
+    prog_debug
     cherryusb_app_debug
     rtthread_debug
 )
@@ -63,6 +66,7 @@ cherrylink_define_app_target(
     startup_app_release
     board_app_release
     cmsis_dap_release
+    prog_release
     cherryusb_app_release
     rtthread_release
 )

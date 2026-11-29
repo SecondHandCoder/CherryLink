@@ -7,13 +7,18 @@
  * Date           Author                Notes
  * 2023-11-11     SecondHandCoder       first version.
  * 2026-11-28     SecondHandCoder       extracted DAP USB module from usb_main.c.
+ * 2026-11-29     SecondHandCoder       add bulk streaming hooks for SPI programmer.
  */
 
 #include "usb_dap.h"
 #include "usb_desc.h"
 #include "dap_main.h"
 #include "completion.h"
+#include "rthw.h"
 #include "rtthread.h"
+#if (DAP_PROG != 0)
+#include "prog_main.h"
+#endif
 
 /* USB dap transfer info */
 typedef struct
@@ -43,6 +48,17 @@ typedef struct
 static usb_dap_req_info_t usb_dap_reqinfo;
 static usb_dap_res_info_t usb_dap_resinfo;
 static struct usbd_interface dap_intf;
+static volatile uint8_t dap_usb_connected;
+static volatile uint8_t dap_res_busy;
+
+#if (DAP_PROG != 0)
+static volatile uint8_t dap_stream_active;
+static volatile uint8_t dap_stream_in_need_zlp;
+static volatile uint32_t dap_stream_out_len;
+static struct rt_completion dap_stream_in_comp;
+static struct rt_completion dap_stream_out_comp;
+static struct rt_completion dap_stream_done_comp;
+#endif
 
 static void dap_out_callback(uint8_t busid, uint8_t ep, uint32_t nbytes);
 static void dap_in_callback(uint8_t busid, uint8_t ep, uint32_t nbytes);
@@ -57,6 +73,26 @@ static struct usbd_endpoint dap_in_ep = {
     .ep_cb = dap_in_callback,
 };
 
+#if (DAP_PROG != 0)
+/**
+ * @brief Check whether a request packet enters programmer bulk streaming mode.
+ *
+ * @param buf Request buffer.
+ * @param len Received packet length.
+ *
+ * @return 1 if streaming command, 0 otherwise.
+ */
+static uint8_t is_prog_stream_cmd(const uint8_t *buf, uint16_t len)
+{
+    if ((len >= 2U) && (buf[0] == PROG_CMD_VENDOR_ID) &&
+        ((buf[1] == PROG_SUB_SPI_READ_STREAM) || (buf[1] == PROG_SUB_SPI_WRITE_STREAM)))
+    {
+        return 1U;
+    }
+    return 0U;
+}
+#endif
+
 /**
  * @brief USB DAP Bulk-OUT completion callback.
  *
@@ -68,6 +104,14 @@ static void dap_out_callback(uint8_t busid, uint8_t ep, uint32_t nbytes)
 {
     (void)busid;
     (void)ep;
+#if (DAP_PROG != 0)
+    if (dap_stream_active)
+    {
+        dap_stream_out_len = nbytes;
+        rt_completion_done(&dap_stream_out_comp);
+        return;
+    }
+#endif
     usb_dap_reqinfo.cur_req_buffer->buffer_size = (uint16_t)nbytes;
     rt_sem_release(usb_dap_reqinfo.usb_req_sem);
 }
@@ -82,6 +126,22 @@ static void dap_out_callback(uint8_t busid, uint8_t ep, uint32_t nbytes)
 static void dap_in_callback(uint8_t busid, uint8_t ep, uint32_t nbytes)
 {
     (void)ep;
+#if (DAP_PROG != 0)
+    if (dap_stream_active)
+    {
+        if (dap_stream_in_need_zlp && dap_usb_connected)
+        {
+            dap_stream_in_need_zlp = 0U;
+            if (usbd_ep_start_write(busid, DAP_IN_EP, NULL, 0) == 0)
+            {
+                return;
+            }
+        }
+        dap_stream_in_need_zlp = 0U;
+        rt_completion_done(&dap_stream_in_comp);
+        return;
+    }
+#endif
     if (((nbytes % DAP_PACKET_SIZE) == 0U) && (nbytes > 0U))
     {
         /* Send ZLP */
@@ -112,16 +172,46 @@ static void usb_dap_req_thread(void *arg)
             }
             else
             {
+#if (DAP_PROG != 0)
+                uint8_t enter_stream = is_prog_stream_cmd(
+                    usb_dap_reqinfo.cur_req_buffer->buffer,
+                    usb_dap_reqinfo.cur_req_buffer->buffer_size);
+
+                if (enter_stream)
+                {
+                    rt_base_t level;
+
+                    /* Wait until any previous standard DAP response finishes IN transfer */
+                    while (dap_res_busy && dap_usb_connected)
+                    {
+                        rt_thread_mdelay(1);
+                    }
+                    level = rt_hw_interrupt_disable();
+                    rt_completion_init(&dap_stream_done_comp);
+                    rt_completion_init(&dap_stream_in_comp);
+                    rt_completion_init(&dap_stream_out_comp);
+                    dap_stream_in_need_zlp = 0U;
+                    dap_stream_out_len = 0U;
+                    dap_stream_active = 1U;
+                    rt_hw_interrupt_enable(level);
+                }
+#endif
                 if (rt_mb_send_wait(usb_dap_reqinfo.usb_req_mailbox,
                                     (rt_ubase_t)usb_dap_reqinfo.cur_req_buffer,
                                     RT_WAITING_FOREVER) == RT_EOK)
                 {
+#if (DAP_PROG != 0)
+                    if (enter_stream)
+                    {
+                        rt_completion_wait(&dap_stream_done_comp, RT_WAITING_FOREVER);
+                    }
+#endif
                     usb_dap_reqinfo.cur_req_buffer = (usb_transfer_t *)rt_mp_alloc(
                         usb_dap_reqinfo.usb_req_mempool, RT_WAITING_FOREVER);
                 }
             }
 
-            if (usb_dap_reqinfo.cur_req_buffer != RT_NULL)
+            if ((usb_dap_reqinfo.cur_req_buffer != RT_NULL) && dap_usb_connected)
             {
                 usbd_ep_start_read(0,
                                    DAP_OUT_EP,
@@ -148,15 +238,24 @@ static void usb_dap_res_thread(void *arg)
                        (rt_ubase_t *)&usb_transfer,
                        RT_WAITING_FOREVER) == RT_EOK)
         {
+            dap_res_busy = 1U;
             rt_completion_init(&usb_dap_resinfo.send_completion);
             do
             {
-                usbd_ep_start_write(0,
-                                    DAP_IN_EP,
-                                    usb_transfer->buffer,
-                                    usb_transfer->buffer_size);
-            } while (rt_completion_wait(&usb_dap_resinfo.send_completion, RT_WAITING_FOREVER) !=
-                     RT_EOK);
+                if (!dap_usb_connected)
+                {
+                    break;
+                }
+                if (usbd_ep_start_write(0,
+                                        DAP_IN_EP,
+                                        usb_transfer->buffer,
+                                        usb_transfer->buffer_size) != 0)
+                {
+                    break;
+                }
+            } while (rt_completion_wait(&usb_dap_resinfo.send_completion,
+                                        rt_tick_from_millisecond(500)) != RT_EOK);
+            dap_res_busy = 0U;
             rt_mp_free(usb_transfer);
         }
     }
@@ -178,17 +277,193 @@ static void dap_process_thread(void *arg)
                        (rt_ubase_t *)&usb_transfer,
                        RT_WAITING_FOREVER) == RT_EOK)
         {
+            uint16_t resp_len;
+
             usb_dap_resinfo.cur_res_buffer = (usb_transfer_t *)rt_mp_alloc(
                 usb_dap_resinfo.usb_res_mempool, RT_WAITING_FOREVER);
-            usb_dap_resinfo.cur_res_buffer->buffer_size = dap_request_handler(
+            resp_len = dap_request_handler(
                 usb_transfer->buffer, usb_dap_resinfo.cur_res_buffer->buffer, DAP_PACKET_SIZE);
             rt_mp_free(usb_transfer);
-            rt_mb_send_wait(usb_dap_resinfo.usb_res_mailbox,
-                            (rt_ubase_t)usb_dap_resinfo.cur_res_buffer,
-                            RT_WAITING_FOREVER);
+
+            if (resp_len == 0U)
+            {
+                rt_mp_free(usb_dap_resinfo.cur_res_buffer);
+            }
+            else
+            {
+                usb_dap_resinfo.cur_res_buffer->buffer_size = resp_len;
+                rt_mb_send_wait(usb_dap_resinfo.usb_res_mailbox,
+                                (rt_ubase_t)usb_dap_resinfo.cur_res_buffer,
+                                RT_WAITING_FOREVER);
+            }
         }
     }
 }
+
+#if (DAP_PROG != 0)
+/**
+ * @brief Submit an asynchronous Bulk-IN buffer transfer in programmer streaming mode.
+ *
+ * @param buf      4-byte aligned transmit buffer.
+ * @param len      Number of bytes to send.
+ * @param send_zlp Non-zero appends a ZLP when len is a multiple of DAP_PACKET_SIZE.
+ *
+ * @return 0 on success, negative error code on failure.
+ */
+int usb_dap_stream_write_start(const uint8_t *buf, uint32_t len, uint8_t send_zlp)
+{
+    rt_base_t level;
+    int ret;
+
+    if (!dap_usb_connected || !dap_stream_active)
+    {
+        return -1;
+    }
+
+    level = rt_hw_interrupt_disable();
+    rt_completion_init(&dap_stream_in_comp);
+    dap_stream_in_need_zlp = (send_zlp && ((len % DAP_PACKET_SIZE) == 0U) && (len > 0U)) ? 1U : 0U;
+    ret = usbd_ep_start_write(0, DAP_IN_EP, buf, len);
+    if (ret != 0)
+    {
+        dap_stream_in_need_zlp = 0U;
+    }
+    rt_hw_interrupt_enable(level);
+
+    return ret;
+}
+
+/**
+ * @brief Wait for the active Bulk-IN stream transfer to complete.
+ *
+ * @param timeout_ms Timeout in milliseconds.
+ *
+ * @return 0 on success, -1 on timeout or disconnect.
+ */
+int usb_dap_stream_write_wait(uint32_t timeout_ms)
+{
+    if (!dap_usb_connected)
+    {
+        return -1;
+    }
+    if (rt_completion_wait(&dap_stream_in_comp, rt_tick_from_millisecond(timeout_ms)) != RT_EOK)
+    {
+        return -1;
+    }
+    return dap_usb_connected ? 0 : -1;
+}
+
+/**
+ * @brief Perform a synchronous Bulk-IN stream transfer.
+ *
+ * @param buf        4-byte aligned transmit buffer.
+ * @param len        Number of bytes to send.
+ * @param send_zlp   Non-zero appends a ZLP when len is a multiple of DAP_PACKET_SIZE.
+ * @param timeout_ms Timeout in milliseconds.
+ *
+ * @return 0 on success, -1 on failure.
+ */
+int usb_dap_stream_write(const uint8_t *buf, uint32_t len, uint8_t send_zlp, uint32_t timeout_ms)
+{
+    if (usb_dap_stream_write_start(buf, len, send_zlp) != 0)
+    {
+        return -1;
+    }
+    return usb_dap_stream_write_wait(timeout_ms);
+}
+
+/**
+ * @brief Submit an asynchronous Bulk-OUT buffer read in programmer streaming mode.
+ *
+ * @param buf     4-byte aligned receive buffer.
+ * @param max_len Maximum bytes to receive in this transfer.
+ *
+ * @return 0 on success, negative error code on failure.
+ */
+int usb_dap_stream_read_start(uint8_t *buf, uint32_t max_len)
+{
+    rt_base_t level;
+    int ret;
+
+    if (!dap_usb_connected || !dap_stream_active)
+    {
+        return -1;
+    }
+
+    level = rt_hw_interrupt_disable();
+    rt_completion_init(&dap_stream_out_comp);
+    dap_stream_out_len = 0U;
+    ret = usbd_ep_start_read(0, DAP_OUT_EP, buf, max_len);
+    rt_hw_interrupt_enable(level);
+
+    return ret;
+}
+
+/**
+ * @brief Wait for the active Bulk-OUT stream read to complete.
+ *
+ * @param actual_len Output actual received byte count.
+ * @param timeout_ms Timeout in milliseconds.
+ *
+ * @return 0 on success, -1 on timeout or disconnect.
+ */
+int usb_dap_stream_read_wait(uint32_t *actual_len, uint32_t timeout_ms)
+{
+    if (!dap_usb_connected)
+    {
+        return -1;
+    }
+    if (rt_completion_wait(&dap_stream_out_comp, rt_tick_from_millisecond(timeout_ms)) != RT_EOK)
+    {
+        return -1;
+    }
+    if (!dap_usb_connected)
+    {
+        return -1;
+    }
+    if (actual_len != RT_NULL)
+    {
+        *actual_len = dap_stream_out_len;
+    }
+    return 0;
+}
+
+/**
+ * @brief Perform a synchronous Bulk-OUT stream read.
+ *
+ * @param buf        4-byte aligned receive buffer.
+ * @param max_len    Maximum bytes to receive.
+ * @param actual_len Output actual received byte count.
+ * @param timeout_ms Timeout in milliseconds.
+ *
+ * @return 0 on success, -1 on failure.
+ */
+int usb_dap_stream_read(uint8_t *buf,
+                        uint32_t max_len,
+                        uint32_t *actual_len,
+                        uint32_t timeout_ms)
+{
+    if (usb_dap_stream_read_start(buf, max_len) != 0)
+    {
+        return -1;
+    }
+    return usb_dap_stream_read_wait(actual_len, timeout_ms);
+}
+
+/**
+ * @brief Exit programmer streaming mode and re-arm standard 512 B DAP Bulk-OUT reception.
+ */
+void usb_dap_stream_finish(void)
+{
+    rt_base_t level = rt_hw_interrupt_disable();
+
+    dap_stream_active = 0U;
+    dap_stream_in_need_zlp = 0U;
+    rt_hw_interrupt_enable(level);
+
+    rt_completion_done(&dap_stream_done_comp);
+}
+#endif /* DAP_PROG != 0 */
 
 /**
  * @brief Register WinUSB DAP interface and bulk endpoints.
@@ -208,6 +483,17 @@ void usb_dap_register(uint8_t busid)
 void usb_dap_thread_init(void)
 {
     rt_thread_t tid;
+
+    dap_usb_connected = 0U;
+    dap_res_busy = 0U;
+#if (DAP_PROG != 0)
+    dap_stream_active = 0U;
+    dap_stream_in_need_zlp = 0U;
+    dap_stream_out_len = 0U;
+    rt_completion_init(&dap_stream_in_comp);
+    rt_completion_init(&dap_stream_out_comp);
+    rt_completion_init(&dap_stream_done_comp);
+#endif
 
     // usb req
     usb_dap_reqinfo.usb_req_sem = rt_sem_create("usb_reqsem", 0, RT_IPC_FLAG_FIFO);
@@ -241,7 +527,7 @@ void usb_dap_thread_init(void)
     }
 
     // usb dap
-    tid = rt_thread_create("dap_process", dap_process_thread, RT_NULL, 1024, 5, 10);
+    tid = rt_thread_create("dap_process", dap_process_thread, RT_NULL, 1536, 5, 10);
     if (tid != RT_NULL)
     {
         rt_thread_startup(tid);
@@ -253,6 +539,12 @@ void usb_dap_thread_init(void)
  */
 void usb_dap_transfer_start(void)
 {
+    dap_usb_connected = 1U;
+#if (DAP_PROG != 0)
+    dap_stream_active = 0U;
+    dap_stream_in_need_zlp = 0U;
+    rt_completion_done(&dap_stream_done_comp);
+#endif
     if (usb_dap_reqinfo.cur_req_buffer == RT_NULL)
     {
         usb_dap_reqinfo.cur_req_buffer =
@@ -263,4 +555,27 @@ void usb_dap_transfer_start(void)
         usbd_ep_start_read(
             0, DAP_OUT_EP, usb_dap_reqinfo.cur_req_buffer->buffer, DAP_PACKET_SIZE);
     }
+}
+
+/**
+ * @brief Abort pending DAP/programmer USB waits when USB bus resets or disconnects.
+ */
+void usb_dap_usb_reset(void)
+{
+    rt_base_t level = rt_hw_interrupt_disable();
+
+    dap_usb_connected = 0U;
+#if (DAP_PROG != 0)
+    dap_stream_in_need_zlp = 0U;
+    dap_stream_out_len = 0U;
+#endif
+    rt_hw_interrupt_enable(level);
+
+    rt_completion_done(&usb_dap_resinfo.send_completion);
+#if (DAP_PROG != 0)
+    rt_completion_done(&dap_stream_in_comp);
+    rt_completion_done(&dap_stream_out_comp);
+    rt_completion_done(&dap_stream_done_comp);
+    prog_on_usb_reset();
+#endif
 }

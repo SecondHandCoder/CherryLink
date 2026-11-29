@@ -13,6 +13,9 @@
 #include "dap_main.h"
 #include "ch32f205_backup.h"
 #include "ch32f20x.h"
+#if (DAP_PROG != 0)
+#include "prog_main.h"
+#endif
 
 static uint8_t update_flag = 0;
 
@@ -81,7 +84,11 @@ uint32_t dap_vendor_request_handler(uint8_t *request,
         }
         break;
         case ID_DAP_Vendor2:
+#if (DAP_PROG != 0)
+            return prog_vendor_handler(request, response, remaining_size);
+#else
             break;
+#endif
         case ID_DAP_Vendor3:
             break;
         case ID_DAP_Vendor4:
