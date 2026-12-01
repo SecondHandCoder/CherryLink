@@ -2,7 +2,7 @@
 
 [English](README_EN.md)
 
-基于 **CH32F205 (ARM Cortex-M3)** 的开源高速调试器/编程器，集 **CMSIS-DAP（SWD / JTAG）**、**USB-CDC 虚拟串口** 与 **USB 高速 TF/SD 读卡器** 于一体。
+基于 **CH32F205 (ARM Cortex-M3)** 的开源高速调试器 / 编程器，集 **CMSIS-DAP（SWD / JTAG）**、**多协议串行存储编程器（25/95 SPI、24 I2C、93 Microwire）**、**USB-CDC 虚拟串口** 与 **USB 高速 TF/SD 读卡器** 于一体。
 
 ## 参考项目
 
@@ -15,23 +15,27 @@
 
 ## 硬件规格与分区
 
-- **主控芯片**：CH32F205（ARM Cortex-M3，144 MHz）
+- **主控芯片**：CH32F205（ARM Cortex-M3，144 MHz，片内 96-bit 唯一 ID `0x1FFFF7E8`）
 - **存储资源**：Flash 128 KB、SRAM 32 KB
   - **Bootloader 分区**：`0x08000000 ~ 0x08001FFF`（`0x2000` / 8 KB）
   - **Application 分区**：`0x08002000 ~ 0x0801FFFF`（120 KB）
-- **USB 接口**：片上 USBHS（480 Mbps 高速 PHY）
+- **USB 接口**：片上 USBHS（480 Mbps 高速 PHY），`VID=0x1A86`、`PID=0x0204`
+  - **Application 模式**：`bcdDevice=0x0100`，4 接口复合设备（WinUSB DAP/Programmer + CDC ACM + USB-MSC）
+  - **Bootloader 模式**：`bcdDevice=0x0101`，单接口 WinUSB
+  - **唯一序列号**：App 与 Bootloader 均基于片内 96-bit UID 动态生成 24 位大写十六进制 `iSerialNumber`，支持多设备并联区分与同机状态追踪
 
 ## 目录结构
 
 ```text
 CherryLink/
-├── application/        # 应用层主逻辑（DAP、CDC、SD 读卡器与 USB 描述符）
+├── application/        # 应用层主逻辑（DAP、CDC、SD 读卡器、USB 描述符）
 ├── board/              # CH32F205 板级支持
-│   ├── device/         # 芯片寄存器定义与内存配置
-│   ├── drivers/        # 裸机外设驱动（clk/flash/usb/backup/time/watchdog/crc/sdio/dap/cdc_uart）
+│   ├── device/         # 芯片寄存器定义与内存/UID 配置
+│   ├── drivers/        # 裸机外设驱动（clk/flash/usb/backup/time/watchdog/crc/sdio/dap/cdc_uart/prog_bus）
 │   └── rtos/           # RT-Thread 板级适配与 Debug FinSH 控制台驱动
 ├── bootloader/         # 8 KB 裸机 WinUSB Bootloader
-├── cmsis-dap/          # CMSIS-DAP 协议解析与 SWD/JTAG 时序实现
+├── cmsis-dap/          # CMSIS-DAP 协议解析、SWD/JTAG 时序及 Vendor 指令分派
+├── programmer/         # 多协议串行存储编程器（SPI / I2C / Microwire + 片上 CRC32）
 ├── startup/            # 公共 C 启动代码及 GCC 汇编启动文件（startup/gcc/）
 ├── linker/             # GCC 链接脚本（CherryLinkBoot.lds / CherryLinkApp.lds）
 ├── cmake/              # GCC 工具链配置与 CMake 原生固件合并脚本
@@ -61,13 +65,27 @@ CherryLink/
   cmake --build build --target CherryLinkApp_Release
   ```
 
+## 版本发布
+
+- **发布地址**：[CherryLink Releases](https://github.com/SecondHandCoder/CherryLink/releases)
+- **版本命名规范**：以日期 `vYYYYMMDD` 作为发布标签与固件产品版本号（当前版本：`v20261201`），可通过 `ID_DAP_Info (0x00)` 查询 `DAP_ID_PRODUCT_FW_VER (0x09)` 获取。
+
 ## 功能描述
 
 ### SWD / JTAG 调试
 
 1. 采用 USB WinUSB 免驱接口（Windows 10 及以上免驱，Windows 7 需手动安装 WinUSB 驱动），兼容 Keil、IAR、OpenOCD、pyOCD 等主流调试工具。
-2. SWD 接口最高支持 **18 Mb/s**。
-3. JTAG 接口最高支持 **9 Mb/s**。
+2. SWD 接口最高支持 **18 Mb/s**，JTAG 接口最高支持 **9 Mb/s**。
+3. **上电默认高阻态**：`dap_init()` 默认初始化为 `DAP_PORT_DISABLED`，所有目标接口引脚与电平转换方向脚均保持高阻输入，直至收到 `ID_DAP_Connect (0x02)` 后才输出驱动，断开时发送 `ID_DAP_Disconnect (0x03)` 即回归高阻。
+4. 完整支持 `ID_DAP_Info` 设备信息查询（`0x01` Vendor、`0x02` Product、`0x03` 24 位 UID 序列号、`0x04` DAP 版本 `"1.0.0"`、`0x09` 产品固件版本 `vYYYYMMDD`）。
+
+### 串行存储编程器（SPI / I2C / Microwire）
+
+1. 通过 CMSIS-DAP 扩展指令 `ID_DAP_Vendor2 (0x82)` 复用 WinUSB DAP 批量端点通信，协议版本 `1.0`，支持通过 `PROG_SUB_GET_INFO (0x00)` 动态查询设备能力位掩码。
+2. **25 / 95 系列 SPI Flash & EEPROM（`0x10 ~ 0x14`）**：基于硬件 `SPI2` + `DMA1`（最高 **18 MHz**），支持 `2 × 2048 B` 双缓冲高速流式读写（`0x11` / `0x12`）、扇区/整片擦除及片上硬件 CRC32 校验。
+3. **24 系列 I2C EEPROM（`0x20 ~ 0x23`）**：软件模拟双向 I2C 总线，支持自定义速率读写及片上硬件 CRC32 校验。**注意**：设备端 I2C 引脚无板载上拉电阻，连接目标板时需确保外部已接上拉电阻（推荐 2.2 kΩ ~ 4.7 kΩ 至 `Vref`）。
+4. **93 系列 Microwire EEPROM（`0x30 ~ 0x34`）**：软件模拟 4 线 Microwire 时序（支持 8-bit / 16-bit 组织模式、可配置地址位宽、`EWEN/EWDS/ERAL/WRAL` 及片上 CRC32 校验）。
+5. **目标复位与互斥控制**：支持进入/退出总线模式（`PROG_SUB_ENTER` / `PROG_SUB_EXIT`）与手动控制 `RST` / `CS` 引脚（`PROG_SUB_SET_PIN`），并与 SWD/JTAG 调试端口互斥安全切换，退出后自动恢复高阻态。
 
 ### USB-CDC 虚拟串口
 
@@ -76,35 +94,33 @@ CherryLink/
 
 ### SD / TF 读卡器（USB-MSC）
 
-1. 基于 USB 2.0 高速 Mass Storage 接口与硬件 SDIO 4-bit DMA 驱动，支持连续流式读写加速与卡检测（CD）热插拔识别。
+1. 基于 USB 2.0 高速 Mass Storage 接口与硬件 SDIO 4-bit DMA 驱动，支持连续 `CMD18`/`CMD25` 流式读写加速。
+2. 支持 **EXTI 中断 + 250 ms 周期巡检**热插拔识别与自动重初始化，兼容消费级 TF 卡高达 `3000 ms` 的内部 GC 忙等待，并在传输出现瞬态错误时自动执行卡状态恢复与阶梯降频重试（36 -> 24 -> 18 -> 12 MHz）。
 
 ### WinUSB Bootloader
 
-1. 内置 8 KB 轻量级 Bootloader，使用自定义 WinUSB 批量传输协议与硬件 CRC 校验实现固件更新，无需安装额外 DFU 驱动。
+1. 内置 8 KB 轻量级 Bootloader，使用自定义 WinUSB 批量传输协议与硬件 CRC32 校验实现固件更新，无需安装额外 DFU 驱动。
+2. Bootloader 与 App 共享同一 24 位硬件 UID 序列号并区分 `bcdDevice`（Bootloader `0x0101` / App `0x0100`），避免 Windows 描述符缓存冲突。
+3. **安全取消与防变砖**：支持 `BOOT_CMD_ABORT (0x40)` 退出指令——在未擦写 Flash 且原 App 向量表完整前允许安全退出并复位回 App；一旦开始擦写即拒绝退出以保护固件完整性，异常断电重启后仍可自动驻留 Bootloader 重新刷写恢复。
 
 ## 接口描述
 
-| 接口名称 | 功能描述 |
-| :---: | :---: |
-| RX | 虚拟串口接收脚（Debug 模式为 FinSH RX） |
-| TX | 虚拟串口发送脚（Debug 模式为 FinSH TX） |
-| TDI | JTAG 接口 TDI 脚 |
-| TDO | JTAG 接口 TDO 脚 |
-| TCK | JTAG 接口或 SWD 接口 TCK/SWCLK 脚 |
-| TMS | JTAG 接口或 SWD 接口 TMS/SWDIO 脚 |
-| GND*2 | 地脚 |
-| 3.3V | 3.3V 输出脚 |
-| RST | 复位脚（nRST） |
-| Vref | 参考电压输入脚（最高 5V，决定外部电平转换输出电平） |
-| 5V | 5V 输出脚 |
+| 接口名称 | 调试模式（SWD / JTAG） | 编程器模式（25/95 SPI） | 编程器模式（24 I2C） | 编程器模式（93 Microwire） | 通用 / 串口 |
+| :---: | :---: | :---: | :---: | :---: | :---: |
+| RX | - | - | - | - | 虚拟串口 RX（Debug 为 FinSH RX） |
+| TX | - | - | - | - | 虚拟串口 TX（Debug 为 FinSH TX） |
+| TDI | JTAG `TDI` | `MOSI` | - | `DI` | - |
+| TDO | JTAG `TDO` | `MISO` | - | `DO` | - |
+| TCK | SWD `SWCLK` / JTAG `TCK` | `CLK` | `SCL`（需外部上拉） | `SK` | - |
+| TMS | SWD `SWDIO` / JTAG `TMS` | `CS#`（低有效） | `SDA`（需外部上拉） | `CS`（高有效） | - |
+| RST | 复位脚（`nRST`） | 可选目标板 `nRST` 控制 | 可选目标板 `nRST` 控制 | 可选目标板 `nRST` 控制 | 开漏输出（10 kΩ 上拉至 `Vref`） |
+| Vref | - | - | - | - | 参考电压输入（最高 5V，决定电平转换 I/O 电平） |
+| 3.3V | - | - | - | - | 3.3V 电源输出 |
+| 5V | - | - | - | - | 5V 电源输出 |
+| GND*2 | - | - | - | - | 地脚 |
 
 ## 硬件文件说明
 
 | 文件名称 | 文件说明 |
 | :---: | :--- |
 | [hardware/SCH_CherryLink.pdf](hardware/SCH_CherryLink.pdf) | CherryLink 硬件原理图 PDF |
-
-## 后续计划
-
-1. 开发配套上位机工具以配合 WinUSB Bootloader 实现免调试器一键固件升级。
-2. 增加 SPI Flash 烧录支持及配套上位机功能。
