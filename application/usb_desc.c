@@ -10,6 +10,7 @@
  */
 
 #include "usb_desc.h"
+#include "ch32f205_memory.h"
 
 #define USBD_BULK_ENABLE   1
 #define USBD_WINUSB_ENABLE 1
@@ -64,6 +65,9 @@ static __ALIGN_BEGIN const uint8_t USBD_WinUSBDescriptorSetDescriptor[] = {
     '}', 0, 0, 0, 0, 0
 #endif
 };
+
+_Static_assert(sizeof(USBD_WinUSBDescriptorSetDescriptor) == USBD_WINUSB_DESC_SET_LEN,
+               "App WinUSB descriptor length mismatch");
 
 #define USBD_WINUSB_DESC_LEN   28
 #define USBD_BOS_WTOTALLENGTH  (0x05 + USBD_WINUSB_DESC_LEN * USBD_WINUSB_ENABLE)
@@ -139,7 +143,34 @@ static const uint8_t langid_desc[] = {
 
 static const char string1_desc[] = "SecondHandCoder";
 static const char string2_desc[] = "CherryLink CMSIS-DAP";
-static const char string3_desc[] = "13140521314";
+static char s_serial_str[25];
+
+/**
+ * @brief Return 24-character uppercase hex USB serial number derived from 96-bit MCU UID.
+ *
+ * @return Pointer to NUL-terminated 24-character serial string.
+ */
+const char *usb_desc_get_serial(void)
+{
+    static const char hex_tbl[] = "0123456789ABCDEF";
+
+    if (s_serial_str[0] == '\0')
+    {
+        const volatile uint32_t *uid = (const volatile uint32_t *)CHIP_UID_BASE;
+        uint8_t pos = 0U;
+
+        for (int8_t w = 2; w >= 0; w--)
+        {
+            uint32_t val = uid[w];
+            for (int8_t shift = 28; shift >= 0; shift -= 4)
+            {
+                s_serial_str[pos++] = hex_tbl[(val >> shift) & 0x0FU];
+            }
+        }
+        s_serial_str[pos] = '\0';
+    }
+    return s_serial_str;
+}
 
 static const struct usb_msosv2_descriptor msosv2_desc = {
     .vendor_code = USBD_WINUSB_VENDOR_CODE,
@@ -198,7 +229,7 @@ static const char *string_descriptor_callback(uint8_t speed, uint8_t index)
         case 2:
             return (const char *)string2_desc;
         case 3:
-            return (const char *)string3_desc;
+            return usb_desc_get_serial();
         default:
             return NULL;
     }

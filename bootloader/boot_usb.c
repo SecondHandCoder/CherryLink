@@ -50,6 +50,8 @@
 #define BOOT_CMD_FIRMWARE_DATA                                          (0x21)
 #define BOOT_CMD_FIRMWARE_DATA_REPLY                                    (0x20)
 #define BOOT_CMD_CRC_SEND                                               (0x30)
+#define BOOT_CMD_ABORT                                                  (0x40)
+#define BOOT_CMD_ABORT_REPLY                                            (0x41)
 
 /* FLASH write data info (keep page_cur_buffer 4-byte aligned for uint32_t* flash APIs) */
 typedef struct
@@ -92,10 +94,12 @@ typedef struct
 
 static volatile uint8_t usb_is_ok = false;
 static volatile int32_t usb_wait_cnt = 0;
+static volatile uint8_t flash_erased = 0U;
 static volatile boot_main_state_t boot_main_state;
 static flash_write_info_t flash_write_info;
 static USB_MEM_ALIGNX message_packet_t rece_message_packert;
 static USB_MEM_ALIGNX message_packet_t send_message_packert;
+static char boot_serial_str[25];
 struct usbd_interface dap_intf;
 
 static void boot_out_callback(uint8_t busid, uint8_t ep, uint32_t nbytes);
@@ -135,12 +139,15 @@ static __ALIGN_BEGIN const uint8_t USBD_WinUSBDescriptorSetDescriptor[] = {
     'C', 0, 'D', 0, 'B', 0, '3', 0, 'B', 0, '5', 0, 'A', 0, 'D', 0, '-', 0,
     '2', 0, '9', 0, '3', 0, 'B', 0, '-', 0,
     '4', 0, '6', 0, '6', 0, '3', 0, '-', 0,
-    'A', 0, 'A', 0, '3', 0, '6', 0, '-',
-    0, '1', 0, 'A', 0, 'A', 0, 'E', 0, '4', 0, '6', 0, '4', 0, '6', 0,
+    'A', 0, 'A', 0, '3', 0, '6', 0, '-', 0,
+    '1', 0, 'A', 0, 'A', 0, 'E', 0, '4', 0, '6', 0, '4', 0, '6', 0,
     '3', 0, '7', 0, '7', 0, '6', 0,
     '}', 0, 0, 0, 0, 0
 #endif
 };
+
+_Static_assert(sizeof(USBD_WinUSBDescriptorSetDescriptor) == USBD_WINUSB_DESC_SET_LEN,
+               "Boot WinUSB descriptor length mismatch");
 
 static __ALIGN_BEGIN const uint8_t USBD_BinaryObjectStoreDescriptor[] = {
     0x05,                           /* bLength */
@@ -164,7 +171,7 @@ static __ALIGN_BEGIN const uint8_t USBD_BinaryObjectStoreDescriptor[] = {
 };
 
 static const uint8_t boot_device_desc[] = {
-    USB_DEVICE_DESCRIPTOR_INIT(USB_2_1, 0xEF, 0x02, 0x01, USBD_VID, USBD_PID, 0x0100, 0x01)
+    USB_DEVICE_DESCRIPTOR_INIT(USB_2_1, 0xEF, 0x02, 0x01, USBD_VID, USBD_PID, 0x0101, 0x01)
 };
 
 static const uint8_t boot_device_qualifier_desc[] = {
@@ -190,7 +197,28 @@ static const uint8_t boot_other_speed_config_desc[] = {
 static const uint8_t boot_langid_desc[] = {0x09, 0x04};
 static const char boot_string1_desc[] = "SecondHandCoder";
 static const char boot_string2_desc[] = "CherryLink Boot CMSIS-DAP";
-static const char boot_string3_desc[] = "13140521314";
+
+/**
+ * @brief Format 96-bit MCU unique ID into a 24-char uppercase hex USB serial string.
+ *
+ * @param out Destination buffer of at least 25 bytes.
+ */
+static void boot_format_uid_serial(char out[25])
+{
+    static const char hex_tbl[] = "0123456789ABCDEF";
+    const volatile uint32_t *uid = (const volatile uint32_t *)CHIP_UID_BASE;
+    uint8_t pos = 0U;
+
+    for (int8_t w = 2; w >= 0; w--)
+    {
+        uint32_t val = uid[w];
+        for (int8_t shift = 28; shift >= 0; shift -= 4)
+        {
+            out[pos++] = hex_tbl[(val >> shift) & 0x0FU];
+        }
+    }
+    out[pos] = '\0';
+}
 
 static const struct usb_msosv2_descriptor boot_msosv2_desc = {
     .vendor_code = USBD_WINUSB_VENDOR_CODE,
@@ -239,7 +267,7 @@ static const char *boot_string_descriptor_callback(uint8_t speed, uint8_t index)
         case 2:
             return boot_string2_desc;
         case 3:
-            return boot_string3_desc;
+            return boot_serial_str;
         default:
             return NULL;
     }
@@ -363,7 +391,21 @@ static void boot_out_callback(uint8_t busid, uint8_t ep, uint32_t nbytes)
         else if (rece_message_packert.message_header.type == BOOT_CMD_REVE_PAGE_SIZE)
         {
             boot_main_state = BOOT_SEND_PAGE_SIZE;
-        }  
+        }
+        else if (rece_message_packert.message_header.type == BOOT_CMD_ABORT)
+        {
+            send_message_packert.message_header.type = BOOT_CMD_ABORT_REPLY;
+            send_message_packert.message_header.request.byte = 0U;
+            send_message_packert.message_header.value = 0U;
+            send_message_packert.message_header.index = 0U;
+            send_message_packert.message_header.length = 0U;
+            if ((flash_erased == 0U) &&
+                ((*(__IO uint32_t *)CHIP_APP_START) == CHIP_SRAM_END))
+            {
+                send_message_packert.message_header.request.bits.ack = 1U;
+            }
+            boot_main_state = BOOT_SEND_REPLY;
+        }
     }
 }
 
@@ -393,7 +435,17 @@ static void boot_in_callback(uint8_t busid, uint8_t ep, uint32_t nbytes)
                     boot_main_state = BOOT_TIMEOUT;
                 else
                     boot_main_state = BOOT_END;    
-            }    
+            }
+            else if (send_message_packert.message_header.type == BOOT_CMD_ABORT_REPLY)
+            {
+                if (send_message_packert.message_header.request.bits.ack == 1U)
+                    boot_main_state = BOOT_END;
+                else
+                {
+                    boot_main_state = BOOT_REVE_WAIT;
+                    usb_wait_cnt = BOOT_USB_WAIT_FOREVER;
+                }
+            }
             else
             {
                 boot_main_state = BOOT_REVE_WAIT;
@@ -451,6 +503,7 @@ static void boot_usbd_event_handler(uint8_t busid, uint8_t event)
 void usb_interface_init(void)
 {
     usb_is_ok = false;
+    boot_format_uid_serial(boot_serial_str);
     usbd_desc_register(0, &boot_usb_desc);
 
     /*!< winusb */
@@ -513,6 +566,7 @@ uint8_t boot_update_main(void)
                     boot_main_state = BOOT_TIMEOUT;
                     break;
                 }
+                flash_erased = 1U;
                 usb_wait_cnt = BOOT_FLASH_WRITE_WAIT_TIME;
                 while (flash_erase_256byte(page_addr))
                 {

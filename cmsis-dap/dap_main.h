@@ -2,7 +2,10 @@
 #define __DAP_MAIN_H__
 
 // DAP Firmware Version
-#define DAP_FW_VER "1.0.0"
+#define DAP_FW_VER         "1.0.0"
+#define CHERRYLINK_VENDOR  "SecondHandCoder"
+#define CHERRYLINK_PRODUCT "CherryLink CMSIS-DAP"
+#define CHERRYLINK_FW_VER  "v20261201"
 
 // DAP Command IDs
 #define ID_DAP_Info               0x00U

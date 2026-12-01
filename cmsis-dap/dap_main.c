@@ -20,6 +20,8 @@
 #include "prog_main.h"
 #endif
 
+extern const char *usb_desc_get_serial(void);
+
 #ifndef MIN
 #define MIN(a, b) (((a) < (b)) ? (a) : (b))
 #endif
@@ -82,6 +84,37 @@ const char DAP_FW_Ver[] = DAP_FW_VER;
 #endif
 
 /**
+ * @brief Copy a null-terminated info string safely bounded by DAP packet capacity.
+ *
+ * @param src       Source string.
+ * @param info      Destination buffer (may be NULL to query length).
+ * @param pkt_size  USB DAP packet size.
+ * @return Number of bytes written/needed including trailing NUL.
+ */
+static uint8_t copy_dap_info_str(const char *src, uint8_t *info, uint16_t pkt_size)
+{
+    size_t len = 0U;
+
+    if (src == NULL)
+        return 0U;
+
+    while (src[len] != '\0')
+        len++;
+    len += 1U;
+
+    if ((pkt_size > 2U) && (len > (size_t)(pkt_size - 2U)))
+        len = (size_t)(pkt_size - 2U);
+
+    if (info != NULL)
+    {
+        rt_memcpy(info, src, len);
+        if (len > 0U)
+            info[len - 1U] = '\0';
+    }
+    return (uint8_t)len;
+}
+
+/**
  * @brief DAP get info.
  *
  * @param id                Info id.
@@ -97,17 +130,21 @@ static uint8_t get_dap_info(uint8_t id, uint8_t *info, uint16_t pkt_size)
     switch (id)
     {
         case DAP_ID_VENDOR:
+            length = copy_dap_info_str(CHERRYLINK_VENDOR, info, pkt_size);
             break;
         case DAP_ID_PRODUCT:
+            length = copy_dap_info_str(CHERRYLINK_PRODUCT, info, pkt_size);
             break;
         case DAP_ID_SER_NUM:
+            length = copy_dap_info_str(usb_desc_get_serial(), info, pkt_size);
             break;
         case DAP_ID_DAP_FW_VER:
 #ifdef DAP_FW_VER
-            if (info)
-                rt_memcpy(info, DAP_FW_Ver, sizeof(DAP_FW_Ver));
-            length = (uint8_t) sizeof(DAP_FW_Ver);
+            length = copy_dap_info_str(DAP_FW_Ver, info, pkt_size);
 #endif
+            break;
+        case DAP_ID_PRODUCT_FW_VER:
+            length = copy_dap_info_str(CHERRYLINK_FW_VER, info, pkt_size);
             break;
         case DAP_ID_DEVICE_VENDOR:
             break;
@@ -299,8 +336,8 @@ void dap_init(void)
     dap_timestamp_init();
     dap_gpio_init();
 
-    // default settings
-    dap_info.port = DAP_PORT_SWD;
+    // default settings (all target I/O pins remain High-Z until DAP_Connect)
+    dap_info.port = DAP_PORT_DISABLED;
     dap_info.do_abort = false;
     dap_info.port_io_need_reconfig = true;
     dap_info.speed_khz = DAP_DEFAULT_SWJ_CLOCK / 1000U;
@@ -311,22 +348,18 @@ void dap_init(void)
 #if (DAP_SWD != 0)
     dap_info.swd_conf.turnaround = 1U;
     dap_info.swd_conf.data_phase = 0U;
+    dap_swd_gpio_init();
+    port_deinit(DAP_PORT_SWD);
 #endif
 #if (DAP_JTAG != 0)
     dap_info.jtag_dev.count = 0U;
     dap_info.jtag_dev.index = 0U;
+    dap_jtag_gpio_init();
+    port_deinit(DAP_PORT_JTAG);
 #endif
-
-    if (dap_info.port == DAP_PORT_SWD)
-    {
-        port_deinit(DAP_PORT_JTAG);
-        port_init(DAP_PORT_SWD);
-    }
-    else if (dap_info.port == DAP_PORT_JTAG)
-    {
-        port_deinit(DAP_PORT_SWD);
-        port_init(DAP_PORT_JTAG);
-    }     
+#if (DAP_PROG != 0)
+    prog_force_exit();
+#endif
 }
 
 /**

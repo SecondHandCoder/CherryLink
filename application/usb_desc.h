@@ -58,6 +58,7 @@ extern "C" {
 #define USBD_WINUSB_VENDOR_CODE 0x20
 
 extern const struct usb_descriptor cmsdap_usb_desc;
+extern const char *usb_desc_get_serial(void);
 
 #ifdef __cplusplus
 }
