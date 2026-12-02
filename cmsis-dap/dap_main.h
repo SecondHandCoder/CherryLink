@@ -5,7 +5,7 @@
 #define DAP_FW_VER         "1.0.0"
 #define CHERRYLINK_VENDOR  "SecondHandCoder"
 #define CHERRYLINK_PRODUCT "CherryLink CMSIS-DAP"
-#define CHERRYLINK_FW_VER  "v20261201"
+#define CHERRYLINK_FW_VER  "v20261202"
 
 // DAP Command IDs
 #define ID_DAP_Info               0x00U
@@ -115,7 +115,7 @@
 #define DAP_PORT_DISABLED   0U // Port Disabled (I/O pins in High-Z)
 #define DAP_PORT_SWD        1U // SWD Port (SWCLK, SWDIO) + nRESET
 #define DAP_PORT_JTAG       2U // JTAG Port (TCK, TMS, TDI, TDO, nTRST) + nRESET
-#define DAP_PORT_PROG       3U // SPI/I2C/Microwire Programmer Port
+#define DAP_PORT_PROG       3U // SPI/I2C Programmer Port
 
 // DAP SWJ Pins
 #define DAP_SWJ_SWCLK_TCK 0 // SWCLK/TCK

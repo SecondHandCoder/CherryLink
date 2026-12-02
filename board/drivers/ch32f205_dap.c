@@ -14,21 +14,6 @@
 #include "ch32f205_clk.h"
 #include "ch32f205_time.h"
 
-/**
- * @brief Delay specified CPU cycles using DWT CYCCNT.
- *
- * @param cycles        Number of CPU cycles to wait.
- *
- * @return None.
- */
-static void delay_dwt_cycles(uint32_t cycles)
-{
-    uint32_t start = DWT->CYCCNT;
-
-    while ((uint32_t) (DWT->CYCCNT - start) < cycles)
-        ;
-}
-
 #if (DAP_SWD != 0)
 
 /* ARM Compiler V6 */
@@ -81,7 +66,7 @@ void delay_swd_4500khz(void)
  */
 void delay_swd_2250khz(void)
 {
-    delay_dwt_cycles(20U);
+    dap_delay_cycles(20U);
 }
 
 /**
@@ -91,7 +76,7 @@ void delay_swd_2250khz(void)
  */
 void delay_swd_1125khz(void)
 {
-    delay_dwt_cycles(52U);
+    dap_delay_cycles(52U);
 }
 
 /**
@@ -101,7 +86,7 @@ void delay_swd_1125khz(void)
  */
 void delay_swd_562khz(void)
 {
-    delay_dwt_cycles(116U);
+    dap_delay_cycles(116U);
 }
 
 /**
@@ -203,7 +188,7 @@ void delay_jtag_4500khz(void)
  */
 void delay_jtag_2250khz(void)
 {
-    delay_dwt_cycles(18U);
+    dap_delay_cycles(18U);
 }
 
 /**
@@ -213,7 +198,7 @@ void delay_jtag_2250khz(void)
  */
 void delay_jtag_1125khz(void)
 {
-    delay_dwt_cycles(50U);
+    dap_delay_cycles(50U);
 }
 
 /**
@@ -223,7 +208,7 @@ void delay_jtag_1125khz(void)
  */
 void delay_jtag_562khz(void)
 {
-    delay_dwt_cycles(114U);
+    dap_delay_cycles(114U);
 }
 
 /**
@@ -233,7 +218,7 @@ void delay_jtag_562khz(void)
  */
 void delay_jtag_281khz(void)
 {
-    delay_dwt_cycles(242U);
+    dap_delay_cycles(242U);
 }
 
 /**

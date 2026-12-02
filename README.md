@@ -2,7 +2,7 @@
 
 [English](README_EN.md)
 
-基于 **CH32F205 (ARM Cortex-M3)** 的开源高速调试器 / 编程器，集 **CMSIS-DAP（SWD / JTAG）**、**多协议串行存储编程器（25/95 SPI、24 I2C、93 Microwire）**、**USB-CDC 虚拟串口** 与 **USB 高速 TF/SD 读卡器** 于一体。
+基于 **CH32F205 (ARM Cortex-M3)** 的开源高速调试器 / 编程器，集 **CMSIS-DAP（SWD / JTAG）**、**串行存储编程器（25/95 SPI、24 I2C）**、**USB-CDC 虚拟串口** 与 **USB 高速 TF/SD 读卡器** 于一体。
 
 ## 参考项目
 
@@ -35,7 +35,7 @@ CherryLink/
 │   └── rtos/           # RT-Thread 板级适配与 Debug FinSH 控制台驱动
 ├── bootloader/         # 8 KB 裸机 WinUSB Bootloader
 ├── cmsis-dap/          # CMSIS-DAP 协议解析、SWD/JTAG 时序及 Vendor 指令分派
-├── programmer/         # 多协议串行存储编程器（SPI / I2C / Microwire + 片上 CRC32）
+├── programmer/         # 串行存储编程器（SPI / I2C + 片上 CRC32）
 ├── startup/            # 公共 C 启动代码及 GCC 汇编启动文件（startup/gcc/）
 ├── linker/             # GCC 链接脚本（CherryLinkBoot.lds / CherryLinkApp.lds）
 ├── cmake/              # GCC 工具链配置与 CMake 原生固件合并脚本
@@ -68,7 +68,7 @@ CherryLink/
 ## 版本发布
 
 - **发布地址**：[CherryLink Releases](https://github.com/SecondHandCoder/CherryLink/releases)
-- **版本命名规范**：以日期 `vYYYYMMDD` 作为发布标签与固件产品版本号（当前版本：`v20261201`），可通过 `ID_DAP_Info (0x00)` 查询 `DAP_ID_PRODUCT_FW_VER (0x09)` 获取。
+- **版本命名规范**：以日期 `vYYYYMMDD` 作为发布标签与固件产品版本号（当前版本：`v20261202`），可通过 `ID_DAP_Info (0x00)` 查询 `DAP_ID_PRODUCT_FW_VER (0x09)` 获取。
 
 ## 功能描述
 
@@ -78,14 +78,14 @@ CherryLink/
 2. SWD 接口最高支持 **18 Mb/s**，JTAG 接口最高支持 **9 Mb/s**。
 3. **上电默认高阻态**：`dap_init()` 默认初始化为 `DAP_PORT_DISABLED`，所有目标接口引脚与电平转换方向脚均保持高阻输入，直至收到 `ID_DAP_Connect (0x02)` 后才输出驱动，断开时发送 `ID_DAP_Disconnect (0x03)` 即回归高阻。
 4. 完整支持 `ID_DAP_Info` 设备信息查询（`0x01` Vendor、`0x02` Product、`0x03` 24 位 UID 序列号、`0x04` DAP 版本 `"1.0.0"`、`0x09` 产品固件版本 `vYYYYMMDD`）。
+5. **硬件级联高精度时间戳**：片上采用 `TIM2 + TIM3` 硬件级联 32-bit（144 MHz）定时器提供 CMSIS-DAP 时间戳与微秒基准，不占用调试器 DWT 模块。
 
-### 串行存储编程器（SPI / I2C / Microwire）
+### 串行存储编程器（SPI / I2C）
 
 1. 通过 CMSIS-DAP 扩展指令 `ID_DAP_Vendor2 (0x82)` 复用 WinUSB DAP 批量端点通信，协议版本 `1.0`，支持通过 `PROG_SUB_GET_INFO (0x00)` 动态查询设备能力位掩码。
 2. **25 / 95 系列 SPI Flash & EEPROM（`0x10 ~ 0x14`）**：基于硬件 `SPI2` + `DMA1`（最高 **18 MHz**），支持 `2 × 2048 B` 双缓冲高速流式读写（`0x11` / `0x12`）、扇区/整片擦除及片上硬件 CRC32 校验。
 3. **24 系列 I2C EEPROM（`0x20 ~ 0x23`）**：软件模拟双向 I2C 总线，支持自定义速率读写及片上硬件 CRC32 校验。**注意**：设备端 I2C 引脚无板载上拉电阻，连接目标板时需确保外部已接上拉电阻（推荐 2.2 kΩ ~ 4.7 kΩ 至 `Vref`）。
-4. **93 系列 Microwire EEPROM（`0x30 ~ 0x34`）**：软件模拟 4 线 Microwire 时序（支持 8-bit / 16-bit 组织模式、可配置地址位宽、`EWEN/EWDS/ERAL/WRAL` 及片上 CRC32 校验）。
-5. **目标复位与互斥控制**：支持进入/退出总线模式（`PROG_SUB_ENTER` / `PROG_SUB_EXIT`）与手动控制 `RST` / `CS` 引脚（`PROG_SUB_SET_PIN`），并与 SWD/JTAG 调试端口互斥安全切换，退出后自动恢复高阻态。
+4. **目标复位与互斥控制**：支持进入/退出总线模式（`PROG_SUB_ENTER` / `PROG_SUB_EXIT`）与手动控制 `RST` / `CS` 引脚（`PROG_SUB_SET_PIN`），并与 SWD/JTAG 调试端口互斥安全切换，退出后自动恢复高阻态。
 
 ### USB-CDC 虚拟串口
 
@@ -105,19 +105,19 @@ CherryLink/
 
 ## 接口描述
 
-| 接口名称 | 调试模式（SWD / JTAG） | 编程器模式（25/95 SPI） | 编程器模式（24 I2C） | 编程器模式（93 Microwire） | 通用 / 串口 |
-| :---: | :---: | :---: | :---: | :---: | :---: |
-| RX | - | - | - | - | 虚拟串口 RX（Debug 为 FinSH RX） |
-| TX | - | - | - | - | 虚拟串口 TX（Debug 为 FinSH TX） |
-| TDI | JTAG `TDI` | `MOSI` | - | `DI` | - |
-| TDO | JTAG `TDO` | `MISO` | - | `DO` | - |
-| TCK | SWD `SWCLK` / JTAG `TCK` | `CLK` | `SCL`（需外部上拉） | `SK` | - |
-| TMS | SWD `SWDIO` / JTAG `TMS` | `CS#`（低有效） | `SDA`（需外部上拉） | `CS`（高有效） | - |
-| RST | 复位脚（`nRST`） | 可选目标板 `nRST` 控制 | 可选目标板 `nRST` 控制 | 可选目标板 `nRST` 控制 | 开漏输出（10 kΩ 上拉至 `Vref`） |
-| Vref | - | - | - | - | 参考电压输入（最高 5V，决定电平转换 I/O 电平） |
-| 3.3V | - | - | - | - | 3.3V 电源输出 |
-| 5V | - | - | - | - | 5V 电源输出 |
-| GND*2 | - | - | - | - | 地脚 |
+| 接口名称 | 调试模式（SWD / JTAG） | 编程器模式（25/95 SPI） | 编程器模式（24 I2C） | 通用 / 串口 |
+| :---: | :---: | :---: | :---: | :---: |
+| RX | - | - | - | 虚拟串口 RX（Debug 为 FinSH RX） |
+| TX | - | - | - | 虚拟串口 TX（Debug 为 FinSH TX） |
+| TDI | JTAG `TDI` | `MOSI` | - | - |
+| TDO | JTAG `TDO` | `MISO` | - | - |
+| TCK | SWD `SWCLK` / JTAG `TCK` | `CLK` | `SCL`（需外部上拉） | - |
+| TMS | SWD `SWDIO` / JTAG `TMS` | `CS#`（低有效） | `SDA`（需外部上拉） | - |
+| RST | 复位脚（`nRST`） | 可选目标板 `nRST` 控制 | 可选目标板 `nRST` 控制 | 开漏输出（10 kΩ 上拉至 `Vref`） |
+| Vref | - | - | - | 参考电压输入（最高 5V，决定电平转换 I/O 电平） |
+| 3.3V | - | - | - | 3.3V 电源输出 |
+| 5V | - | - | - | 5V 电源输出 |
+| GND*2 | - | - | - | 地脚 |
 
 ## 硬件文件说明
 

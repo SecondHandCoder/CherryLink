@@ -1,4 +1,4 @@
-# SPI/I2C/Microwire Programmer module
+# SPI/I2C Programmer module
 
 add_library(prog_headers INTERFACE)
 target_include_directories(prog_headers INTERFACE
@@ -9,7 +9,6 @@ set(PROG_SOURCES
     prog_main.c
     prog_spi.c
     prog_i2c.c
-    prog_mw.c
 )
 
 add_library(prog_debug OBJECT ${PROG_SOURCES})

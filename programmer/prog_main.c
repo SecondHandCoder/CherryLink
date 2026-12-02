@@ -17,7 +17,6 @@
 #include "ch32f20x.h"
 #include "dap_main.h"
 #include "prog_i2c.h"
-#include "prog_mw.h"
 #include "prog_spi.h"
 #include "usb_dap.h"
 
@@ -151,7 +150,7 @@ void prog_force_exit(void)
  */
 static uint32_t prog_cmd_get_info(uint8_t *resp)
 {
-    uint32_t caps = PROG_CAP_SPI | PROG_CAP_I2C | PROG_CAP_MW | PROG_CAP_RESET_PIN |
+    uint32_t caps = PROG_CAP_SPI | PROG_CAP_I2C | PROG_CAP_RESET_PIN |
                     PROG_CAP_CRC32 | PROG_CAP_STREAM;
 
     resp[0] = PROG_SUB_GET_INFO;
@@ -174,7 +173,7 @@ static uint32_t prog_cmd_enter(const uint8_t *req, uint8_t *resp)
     uint32_t clk_hz = __UNALIGNED_UINT32_READ(req + 3);
     uint32_t actual_hz = 0U;
 
-    if ((bus_mode != PROG_BUS_SPI) && (bus_mode != PROG_BUS_I2C) && (bus_mode != PROG_BUS_MW))
+    if ((bus_mode != PROG_BUS_SPI) && (bus_mode != PROG_BUS_I2C))
     {
         resp[0] = PROG_SUB_ENTER;
         resp[1] = PROG_STATUS_ERR_PARAM;
@@ -208,13 +207,9 @@ static uint32_t prog_cmd_enter(const uint8_t *req, uint8_t *resp)
     {
         prog_bus_spi_init(clk_hz, &actual_hz);
     }
-    else if (bus_mode == PROG_BUS_I2C)
-    {
-        prog_bus_i2c_init(clk_hz, &actual_hz);
-    }
     else
     {
-        prog_bus_mw_init(clk_hz, &actual_hz);
+        prog_bus_i2c_init(clk_hz, &actual_hz);
     }
 
     if (flags & PROG_ENTER_FLAG_RST_LOW)
@@ -270,10 +265,6 @@ static uint32_t prog_cmd_set_pin(const uint8_t *req, uint8_t *resp)
     if ((pin_mask & PROG_PIN_CS) && (s_prog_ctx.bus_mode == PROG_BUS_SPI))
     {
         prog_bus_spi_cs((pin_val & PROG_PIN_CS) ? 0U : 1U);
-    }
-    else if ((pin_mask & PROG_PIN_CS) && (s_prog_ctx.bus_mode == PROG_BUS_MW))
-    {
-        prog_bus_mw_cs((pin_val & PROG_PIN_CS) ? 1U : 0U);
     }
 
     resp[0] = PROG_SUB_SET_PIN;
@@ -358,17 +349,6 @@ uint32_t prog_vendor_handler(const uint8_t *request, uint8_t *response, uint16_t
             return ((uint32_t)2U << 16) | 1U;
         }
         return prog_i2c_handle(sub_cmd, request, response, max_resp_len);
-    }
-
-    if (group == 0x30U)
-    {
-        if (s_prog_ctx.bus_mode != PROG_BUS_MW)
-        {
-            response[0] = sub_cmd;
-            response[1] = PROG_STATUS_ERR_STATE;
-            return ((uint32_t)2U << 16) | 1U;
-        }
-        return prog_mw_handle(sub_cmd, request, response, max_resp_len);
     }
 
     response[0] = sub_cmd;

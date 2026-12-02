@@ -15,6 +15,7 @@
 #include <rtthread.h>
 #include <completion.h>
 #include "ch32f205_clk.h"
+#include "ch32f205_time.h"
 
 #define PROG_SPI_DMA_RX_CH        DMA1_Channel4
 #define PROG_SPI_DMA_TX_CH        DMA1_Channel5
@@ -29,26 +30,14 @@ static const uint8_t s_spi_dummy_tx = 0xFFU;
 static uint8_t s_spi_dummy_rx;
 
 /**
- * @brief Delay exact CPU cycles using DWT CYCCNT.
- *
- * @param cycles Number of HCLK cycles to wait.
- */
-static void prog_delay_cycles(uint32_t cycles)
-{
-    uint32_t start = DWT->CYCCNT;
-
-    while ((uint32_t)(DWT->CYCCNT - start) < cycles)
-    {
-    }
-}
-
-/**
- * @brief Ensure DWT cycle counter and shared GPIO port clocks are enabled.
+ * @brief Ensure timestamp timer and shared GPIO port clocks are enabled.
  */
 static void prog_bus_common_gpio_clk_en(void)
 {
-    CoreDebug->DEMCR |= CoreDebug_DEMCR_TRCENA_Msk;
-    DWT->CTRL |= DWT_CTRL_CYCCNTENA_Msk;
+    if ((TIM2->CTLR1 & TIM_CEN) == 0U)
+    {
+        dap_timestamp_init();
+    }
 
     PERIPHERAL_CTRL0_RCC_EN();
     PERIPHERAL_CTRL1_RCC_EN();
@@ -392,11 +381,11 @@ static uint8_t i2c_sda_read(void)
 
 static void i2c_half_delay(void)
 {
-    prog_delay_cycles(s_sw_half_cycles);
+    dap_delay_cycles((uint16_t)s_sw_half_cycles);
 }
 
 /**
- * @brief Initialize GPIO pins and DWT timing for software I2C (TCK=SCL, TMS=SDA).
+ * @brief Initialize GPIO pins and timer-based timing for software I2C (TCK=SCL, TMS=SDA).
  *
  * @param clk_hz    Requested I2C clock frequency (100000 or 400000 Hz typical).
  * @param actual_hz Output actual configured I2C frequency (optional).
@@ -567,151 +556,6 @@ uint8_t prog_bus_i2c_read_byte(uint8_t send_ack)
     i2c_sda_high();
 
     return data;
-}
-
-/* ======================== Software Microwire (93xx) ======================== */
-
-/**
- * @brief Initialize GPIO pins and timing for 4-wire Microwire (CS active high).
- *
- * @param clk_hz    Requested SK clock frequency in Hz.
- * @param actual_hz Output actual configured frequency (optional).
- */
-void prog_bus_mw_init(uint32_t clk_hz, uint32_t *actual_hz)
-{
-    uint32_t freq = (clk_hz == 0U) ? 500000U : clk_hz;
-    uint32_t half;
-
-    if (freq > 1000000U)
-    {
-        freq = 1000000U;
-    }
-    else if (freq < 20000U)
-    {
-        freq = 20000U;
-    }
-
-    half = SystemCoreClock / (2U * freq);
-    if (half > 16U)
-    {
-        half -= 16U;
-    }
-    s_sw_half_cycles = half;
-
-    prog_bus_spi_deinit();
-    prog_bus_common_gpio_clk_en();
-
-    CTRL0_TO_OPP();
-    CTRL1_TO_OPP();
-    CTRL2_TO_OPP();
-
-    /* CS (TMS) idle LOW (active high for 93xx) */
-    DAP_SWD_TMS_TO_LOW();
-    DAP_SWD_TMS_MO_TO_OPP();
-    DAP_SWD_TMS_TO_OUT();
-
-    /* SK (TCK) idle LOW */
-    DAP_JTAG_TCK_TO_LOW();
-    DAP_JTAG_TCK_TO_OPP();
-    DAP_TCK_TO_OUT();
-
-    /* DI (TDI) idle LOW */
-    DAP_JTAG_TDI_TO_LOW();
-    DAP_JTAG_TDI_TO_OPP();
-    DAP_JTAG_TDI_TO_OUT();
-
-    /* DO (TDO) floating input */
-    DAP_JTAG_TDO_TO_FIN();
-
-    if (actual_hz != RT_NULL)
-    {
-        *actual_hz = freq;
-    }
-}
-
-/**
- * @brief Deinitialize Microwire GPIO pins.
- */
-void prog_bus_mw_deinit(void)
-{
-    DAP_SWD_TMS_TO_LOW();
-    DAP_JTAG_TCK_TO_LOW();
-    DAP_JTAG_TDI_TO_LOW();
-}
-
-/**
- * @brief Control Microwire CS line (active HIGH).
- *
- * @param high Non-zero asserts CS high, 0 pulls CS low.
- */
-void prog_bus_mw_cs(uint8_t high)
-{
-    if (high != 0U)
-    {
-        DAP_SWD_TMS_TO_HIGH();
-    }
-    else
-    {
-        DAP_SWD_TMS_TO_LOW();
-    }
-    prog_delay_cycles(s_sw_half_cycles);
-}
-
-/**
- * @brief Shift out N bits MSB-first on Microwire DI/SK.
- *
- * @param data  Value containing bits in lowest nbits positions.
- * @param nbits Number of bits to shift (1..32).
- */
-void prog_bus_mw_write_bits(uint32_t data, uint8_t nbits)
-{
-    for (int8_t i = (int8_t)(nbits - 1U); i >= 0; i--)
-    {
-        if ((data >> (uint8_t)i) & 1U)
-        {
-            DAP_JTAG_TDI_TO_HIGH();
-        }
-        else
-        {
-            DAP_JTAG_TDI_TO_LOW();
-        }
-        prog_delay_cycles(s_sw_half_cycles);
-        DAP_JTAG_TCK_TO_HIGH();
-        prog_delay_cycles(s_sw_half_cycles);
-        DAP_JTAG_TCK_TO_LOW();
-    }
-}
-
-/**
- * @brief Shift in N bits MSB-first from Microwire DO/SK.
- *
- * @param nbits Number of bits to read (1..32).
- *
- * @return Read value aligned to LSB.
- */
-uint32_t prog_bus_mw_read_bits(uint8_t nbits)
-{
-    uint32_t val = 0U;
-
-    for (uint8_t i = 0U; i < nbits; i++)
-    {
-        prog_delay_cycles(s_sw_half_cycles);
-        DAP_JTAG_TCK_TO_HIGH();
-        prog_delay_cycles(s_sw_half_cycles);
-        val = (val << 1U) | (uint32_t)(DAP_JTAG_TDO_READ() & 0x01U);
-        DAP_JTAG_TCK_TO_LOW();
-    }
-    return val;
-}
-
-/**
- * @brief Sample Microwire DO pin state for Ready(1)/Busy(0) polling.
- *
- * @return 1 if DO is high (Ready), 0 if DO is low (Busy).
- */
-uint8_t prog_bus_mw_read_do(void)
-{
-    return (uint8_t)(DAP_JTAG_TDO_READ() & 0x01U);
 }
 
 #endif /* DAP_PROG != 0 */

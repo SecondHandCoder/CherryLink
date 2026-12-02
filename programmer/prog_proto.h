@@ -27,12 +27,10 @@ extern "C" {
 #define PROG_BUF_TOTAL_SIZE    4096U
 #define PROG_MAX_SPI_HZ        18000000U
 #define PROG_MAX_I2C_PAYLOAD   496U
-#define PROG_MAX_MW_PAYLOAD    496U
 
 /* Capability bitmask returned by PROG_SUB_GET_INFO */
 #define PROG_CAP_SPI           (1U << 0)
 #define PROG_CAP_I2C           (1U << 1)
-#define PROG_CAP_MW            (1U << 2)
 #define PROG_CAP_RESET_PIN     (1U << 3)
 #define PROG_CAP_CRC32         (1U << 4)
 #define PROG_CAP_STREAM        (1U << 5)
@@ -43,7 +41,6 @@ typedef enum
     PROG_BUS_NONE = 0U,
     PROG_BUS_SPI  = 1U,
     PROG_BUS_I2C  = 2U,
-    PROG_BUS_MW   = 3U,
 } prog_bus_mode_t;
 
 /* Sub-command IDs under ID_DAP_Vendor2 (0x82) */
@@ -67,13 +64,6 @@ typedef enum
     PROG_SUB_I2C_READ  = 0x21U,
     PROG_SUB_I2C_WRITE = 0x22U,
     PROG_SUB_I2C_CRC32 = 0x23U,
-
-    /* 93 Microwire EEPROM commands (0x30..0x3F) */
-    PROG_SUB_MW_CMD   = 0x30U,
-    PROG_SUB_MW_READ  = 0x31U,
-    PROG_SUB_MW_WRITE = 0x32U,
-    PROG_SUB_MW_ERASE = 0x33U,
-    PROG_SUB_MW_CRC32 = 0x34U,
 } prog_sub_cmd_t;
 
 /* Programmer status codes */
@@ -98,15 +88,6 @@ typedef enum
 #define PROG_SPI_FLAG_KEEP_CS    (1U << 0)
 #define PROG_ENTER_FLAG_RST_LOW  (1U << 0)
 #define PROG_ENTER_FLAG_RST_HIGH (1U << 1)
-
-/* Microwire operations for PROG_SUB_MW_CMD */
-typedef enum
-{
-    PROG_MW_OP_EWEN = 0U,
-    PROG_MW_OP_EWDS = 1U,
-    PROG_MW_OP_ERAL = 2U,
-    PROG_MW_OP_WRAL = 3U,
-} prog_mw_op_t;
 
 #ifdef __cplusplus
 }
