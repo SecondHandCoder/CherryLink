@@ -82,5 +82,10 @@ void usb_app_interface_init(void)
     usbd_add_interface(0, usbd_msc_init_intf(0, &msc_intf, MSC_OUT_EP, MSC_IN_EP));
 #endif
 
+    /* CMSIS-DAP v1 HID */
+#if (DAP_HID != 0)
+    usb_dap_hid_register(0);
+#endif
+
     usbd_initialize(0, USBHS_BASE, usbd_event_handler);
 }

@@ -82,6 +82,9 @@ typedef struct
 #ifdef DAP_FW_VER
 const char DAP_FW_Ver[] = DAP_FW_VER;
 #endif
+#ifdef DAP_FW_VER_V1
+const char DAP_FW_Ver_V1[] = DAP_FW_VER_V1;
+#endif
 
 /**
  * @brief Copy a null-terminated info string safely bounded by DAP packet capacity.
@@ -123,7 +126,7 @@ static uint8_t copy_dap_info_str(const char *src, uint8_t *info, uint16_t pkt_si
  *
  * @return Return the len of info data.
  */
-static uint8_t get_dap_info(uint8_t id, uint8_t *info, uint16_t pkt_size)
+static uint8_t get_dap_info(uint8_t id, uint8_t *info, uint16_t pkt_size, uint8_t is_v1)
 {
     uint8_t length = 0U;
 
@@ -140,7 +143,14 @@ static uint8_t get_dap_info(uint8_t id, uint8_t *info, uint16_t pkt_size)
             break;
         case DAP_ID_DAP_FW_VER:
 #ifdef DAP_FW_VER
+#ifdef DAP_FW_VER_V1
+            length = copy_dap_info_str(is_v1 ? DAP_FW_Ver_V1 : DAP_FW_Ver, info, pkt_size);
+#else
+            (void)is_v1;
             length = copy_dap_info_str(DAP_FW_Ver, info, pkt_size);
+#endif
+#else
+            (void)is_v1;
 #endif
             break;
         case DAP_ID_PRODUCT_FW_VER:
@@ -168,7 +178,7 @@ static uint8_t get_dap_info(uint8_t id, uint8_t *info, uint16_t pkt_size)
             break;
         case DAP_ID_PACKET_SIZE:
             if (info)
-                __UNALIGNED_UINT16_WRITE(info, DAP_PACKET_SIZE);
+                __UNALIGNED_UINT16_WRITE(info, pkt_size);
             length = 2U;
             break;
         case DAP_ID_PACKET_COUNT:
@@ -1941,7 +1951,7 @@ dap_transfer_t dap_transfer;
  *
  * @return Len of response message..
  */
-uint16_t dap_request_handler(uint8_t *request, uint8_t *response, uint16_t pkt_size)
+uint16_t dap_request_handler(uint8_t *request, uint8_t *response, uint16_t pkt_size, uint8_t is_v1)
 {
     uint8_t cmd_id, cmd_num;
 
@@ -1992,10 +2002,11 @@ uint16_t dap_request_handler(uint8_t *request, uint8_t *response, uint16_t pkt_s
                 case ID_DAP_Info:
                 {
                     uint8_t id = request[dap_transfer.req_ptr++];
-                    if (dap_transfer.resp_ptr <= (pkt_size - 1 - get_dap_info(id, NULL, pkt_size)))
+                    if (dap_transfer.resp_ptr <=
+                        (pkt_size - 1 - get_dap_info(id, NULL, pkt_size, is_v1)))
                     {
-                        uint8_t num =
-                            get_dap_info(id, &response[dap_transfer.resp_ptr + 1], pkt_size);
+                        uint8_t num = get_dap_info(
+                            id, &response[dap_transfer.resp_ptr + 1], pkt_size, is_v1);
                         response[dap_transfer.resp_ptr] = num;
                         dap_transfer.resp_ptr += (num + 1);
                     }

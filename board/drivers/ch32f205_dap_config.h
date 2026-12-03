@@ -34,6 +34,7 @@
 #else
 #define DAP_PACKET_SIZE 64U  ///< Specifies Packet Size in bytes (FS mode).
 #endif
+#define DAP_HID_PACKET_SIZE 64U ///< CMSIS-DAP v1 HID fixed 64-byte report size.
 
 /// Maximum Package Buffers for Command and Response data.
 /// This configuration settings is used to optimize the communication performance with the
@@ -50,10 +51,12 @@
 #define DAP_UART  0U ///< DAP UART:  1 = available, 0 = not available.
 #define DAP_UDISK 0U ///< DAP UDISK: 1 = available, 0 = not available.
 #define DAP_PROG  0U ///< DAP PROG:  1 = available, 0 = not available.
+#define DAP_HID   0U ///< DAP HID:   1 = available, 0 = not available.
 #else
 #define DAP_UART  1U ///< DAP UART:  1 = available, 0 = not available.
 #define DAP_UDISK 1U ///< DAP UDISK: 1 = available, 0 = not available.
 #define DAP_PROG  1U ///< DAP PROG:  1 = available, 0 = not available.
+#define DAP_HID   1U ///< DAP HID:   1 = available, 0 = not available.
 #endif
 
 // LED

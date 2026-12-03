@@ -2,10 +2,11 @@
 #define __DAP_MAIN_H__
 
 // DAP Firmware Version
-#define DAP_FW_VER         "1.0.0"
+#define DAP_FW_VER         "2.0.0"
+#define DAP_FW_VER_V1      "1.2.0"
 #define CHERRYLINK_VENDOR  "SecondHandCoder"
 #define CHERRYLINK_PRODUCT "CherryLink CMSIS-DAP"
-#define CHERRYLINK_FW_VER  "v20261202"
+#define CHERRYLINK_FW_VER  "v20261203"
 
 // DAP Command IDs
 #define ID_DAP_Info               0x00U
@@ -211,7 +212,10 @@ extern "C"
 
     extern void dap_do_abort(void);
     extern void dap_init(void);
-    extern uint16_t dap_request_handler(uint8_t *request, uint8_t *response, uint16_t pkt_size);
+    extern uint16_t dap_request_handler(uint8_t *request,
+                                        uint8_t *response,
+                                        uint16_t pkt_size,
+                                        uint8_t is_v1);
 #if (DAP_PROG != 0)
     extern void dap_enter_prog_port(void);
     extern void dap_exit_prog_port(void);

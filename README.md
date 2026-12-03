@@ -20,7 +20,7 @@
   - **Bootloader 分区**：`0x08000000 ~ 0x08001FFF`（`0x2000` / 8 KB）
   - **Application 分区**：`0x08002000 ~ 0x0801FFFF`（120 KB）
 - **USB 接口**：片上 USBHS（480 Mbps 高速 PHY），`VID=0x1A86`、`PID=0x0204`
-  - **Application 模式**：`bcdDevice=0x0100`，4 接口复合设备（WinUSB DAP/Programmer + CDC ACM + USB-MSC）
+  - **Application 模式**：`bcdDevice=0x0100`，5 接口复合设备（WinUSB DAP v2 / Programmer + CDC ACM + USB-MSC + HID DAP v1）
   - **Bootloader 模式**：`bcdDevice=0x0101`，单接口 WinUSB
   - **唯一序列号**：App 与 Bootloader 均基于片内 96-bit UID 动态生成 24 位大写十六进制 `iSerialNumber`，支持多设备并联区分与同机状态追踪
 
@@ -68,16 +68,16 @@ CherryLink/
 ## 版本发布
 
 - **发布地址**：[CherryLink Releases](https://github.com/SecondHandCoder/CherryLink/releases)
-- **版本命名规范**：以日期 `vYYYYMMDD` 作为发布标签与固件产品版本号（当前版本：`v20261202`），可通过 `ID_DAP_Info (0x00)` 查询 `DAP_ID_PRODUCT_FW_VER (0x09)` 获取。
+- **版本命名规范**：以日期 `vYYYYMMDD` 作为发布标签与固件产品版本号（当前版本：`v20261203`），可通过 `ID_DAP_Info (0x00)` 查询 `DAP_ID_PRODUCT_FW_VER (0x09)` 获取。
 
 ## 功能描述
 
 ### SWD / JTAG 调试
 
-1. 采用 USB WinUSB 免驱接口（Windows 10 及以上免驱，Windows 7 需手动安装 WinUSB 驱动），兼容 Keil、IAR、OpenOCD、pyOCD 等主流调试工具。
+1. 同时提供 **CMSIS-DAP v2（WinUSB 批量传输，512 B 包长，协议版本 `"2.0.0"`，接口名 `"CherryLink CMSIS-DAP v2"`）** 与 **CMSIS-DAP v1（HID 中断传输，64 B 报告，协议版本 `"1.2.0"`，接口名 `"CherryLink CMSIS-DAP v1"`）** 双接口，自动兼容高/低版本 Keil、IAR、OpenOCD、pyOCD 等主流调试工具（Windows 10 及以上全免驱，Windows 7 下 v1 HID 即插即用、v2 需手动安装 WinUSB 驱动）。
 2. SWD 接口最高支持 **18 Mb/s**，JTAG 接口最高支持 **9 Mb/s**。
 3. **上电默认高阻态**：`dap_init()` 默认初始化为 `DAP_PORT_DISABLED`，所有目标接口引脚与电平转换方向脚均保持高阻输入，直至收到 `ID_DAP_Connect (0x02)` 后才输出驱动，断开时发送 `ID_DAP_Disconnect (0x03)` 即回归高阻。
-4. 完整支持 `ID_DAP_Info` 设备信息查询（`0x01` Vendor、`0x02` Product、`0x03` 24 位 UID 序列号、`0x04` DAP 版本 `"1.0.0"`、`0x09` 产品固件版本 `vYYYYMMDD`）。
+4. 完整支持 `ID_DAP_Info` 设备信息查询（`0x01` Vendor、`0x02` Product、`0x03` 24 位 UID 序列号、`0x04` 按通道动态返回 `"2.0.0"` / `"1.2.0"`、`0x09` 产品固件版本 `vYYYYMMDD`）。
 5. **硬件级联高精度时间戳**：片上采用 `TIM2 + TIM3` 硬件级联 32-bit（144 MHz）定时器提供 CMSIS-DAP 时间戳与微秒基准，不占用调试器 DWT 模块。
 
 ### 串行存储编程器（SPI / I2C）

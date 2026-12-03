@@ -19,6 +19,9 @@ extern "C" {
 #endif
 
 extern void usb_dap_register(uint8_t busid);
+#if (DAP_HID != 0)
+extern void usb_dap_hid_register(uint8_t busid);
+#endif
 extern void usb_dap_thread_init(void);
 extern void usb_dap_transfer_start(void);
 extern void usb_dap_usb_reset(void);

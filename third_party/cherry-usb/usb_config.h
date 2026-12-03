@@ -93,12 +93,12 @@
 
 /* ================ USB Device Port Configuration ================ */
 
-/* Max bidirectional endpoints used (EP0..EP7 in App, EP0..EP3 in Boot) */
+/* Max bidirectional endpoints used (EP0..EP8 in App, EP0..EP3 in Boot) */
 #ifndef USB_NUM_BIDIR_ENDPOINTS
 #ifdef __BUILD_BOOT__
 #define USB_NUM_BIDIR_ENDPOINTS 4
 #else
-#define USB_NUM_BIDIR_ENDPOINTS 8
+#define USB_NUM_BIDIR_ENDPOINTS 9
 #endif
 #endif
 

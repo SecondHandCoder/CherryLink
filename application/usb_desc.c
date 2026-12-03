@@ -20,7 +20,7 @@
 #define WINUSB_FUNCTION_SUBSET_HEADER_SIZE 8
 #define WINUSB_FEATURE_COMPATIBLE_ID_SIZE  20
 
-#if (DAP_UART != 0)
+#if (INTF_NUM > 1)
 #define FUNCTION_SUBSET_LEN 160
 #else
 #define FUNCTION_SUBSET_LEN 152
@@ -36,7 +36,7 @@ static __ALIGN_BEGIN const uint8_t USBD_WinUSBDescriptorSetDescriptor[] = {
     0x00, 0x00, 0x03, 0x06, /* >= Win 8.1 */   /* dwWindowsVersion */
     WBVAL(USBD_WINUSB_DESC_SET_LEN),           /* wDescriptorSetTotalLength */
 #if USBD_BULK_ENABLE
-#if (DAP_UART != 0)
+#if (INTF_NUM > 1)
     WBVAL(WINUSB_FUNCTION_SUBSET_HEADER_SIZE), /* wLength */
     WBVAL(WINUSB_SUBSET_HEADER_FUNCTION_TYPE), /* wDescriptorType */
     0,                                         /* bFirstInterface USBD_BULK_IF_NUM */
@@ -107,16 +107,34 @@ static const uint8_t device_qualifier_desc[] = {
 static const uint8_t config_desc[] = {
     USB_CONFIG_DESCRIPTOR_INIT(USB_CONFIG_SIZE, INTF_NUM, 0x01, USB_CONFIG_BUS_POWERED,
                                USBD_MAX_POWER),
-    USB_INTERFACE_DESCRIPTOR_INIT(0x00, 0x00, 0x02, 0xFF, 0x00, 0x00, 0x02),
+    USB_INTERFACE_DESCRIPTOR_INIT(0x00, 0x00, 0x02, 0xFF, 0x00, 0x00, 0x04),
     USB_ENDPOINT_DESCRIPTOR_INIT(DAP_OUT_EP, USB_ENDPOINT_TYPE_BULK, DAP_PACKET_SIZE, 0x00),
     USB_ENDPOINT_DESCRIPTOR_INIT(DAP_IN_EP, USB_ENDPOINT_TYPE_BULK, DAP_PACKET_SIZE, 0x00),
 #if (DAP_UART != 0)
     CDC_ACM_DESCRIPTOR_INIT(0x01, CDC_INT_EP, CDC_OUT_EP, CDC_IN_EP, DAP_PACKET_SIZE, 0x00),
 #endif
 #if (DAP_UDISK != 0)
-    MSC_DESCRIPTOR_INIT(0x03, MSC_OUT_EP, MSC_IN_EP, DAP_PACKET_SIZE, 0x00),
+    MSC_DESCRIPTOR_INIT(MSC_INTF_NUM, MSC_OUT_EP, MSC_IN_EP, DAP_PACKET_SIZE, 0x00),
+#endif
+#if (DAP_HID != 0)
+    USB_INTERFACE_DESCRIPTOR_INIT(
+        DAP_HID_INTF_NUM, 0x00, 0x02, USB_DEVICE_CLASS_HID, 0x00, 0x00, 0x05),
+    /* HID Descriptor */
+    0x09,                                   /* bLength */
+    0x21,                                   /* bDescriptorType: HID */
+    WBVAL(0x0111),                          /* bcdHID 1.11 */
+    0x00,                                   /* bCountryCode */
+    0x01,                                   /* bNumDescriptors */
+    0x22,                                   /* bDescriptorType: Report */
+    WBVAL(CMSIS_DAP_HID_REPORT_DESC_SIZE),  /* wDescriptorLength */
+    USB_ENDPOINT_DESCRIPTOR_INIT(
+        DAP_HID_IN_EP, USB_ENDPOINT_TYPE_INTERRUPT, DAP_HID_PACKET_SIZE, 0x01),
+    USB_ENDPOINT_DESCRIPTOR_INIT(
+        DAP_HID_OUT_EP, USB_ENDPOINT_TYPE_INTERRUPT, DAP_HID_PACKET_SIZE, 0x01),
 #endif
 };
+
+_Static_assert(sizeof(config_desc) == USB_CONFIG_SIZE, "App config_desc length mismatch");
 
 /*
  * A high-speed capable device must also describe its full-speed operation.
@@ -125,16 +143,75 @@ static const uint8_t config_desc[] = {
 static const uint8_t other_speed_config_desc[] = {
     USB_OTHER_SPEED_CONFIG_DESCRIPTOR_INIT(USB_CONFIG_SIZE, INTF_NUM, 0x01, USB_CONFIG_BUS_POWERED,
                                            USBD_MAX_POWER),
-    USB_INTERFACE_DESCRIPTOR_INIT(0x00, 0x00, 0x02, 0xFF, 0x00, 0x00, 0x02),
+    USB_INTERFACE_DESCRIPTOR_INIT(0x00, 0x00, 0x02, 0xFF, 0x00, 0x00, 0x04),
     USB_ENDPOINT_DESCRIPTOR_INIT(DAP_OUT_EP, USB_ENDPOINT_TYPE_BULK, 64, 0x00),
     USB_ENDPOINT_DESCRIPTOR_INIT(DAP_IN_EP, USB_ENDPOINT_TYPE_BULK, 64, 0x00),
 #if (DAP_UART != 0)
     CDC_ACM_DESCRIPTOR_INIT(0x01, CDC_INT_EP, CDC_OUT_EP, CDC_IN_EP, 64, 0x00),
 #endif
 #if (DAP_UDISK != 0)
-    MSC_DESCRIPTOR_INIT(0x03, MSC_OUT_EP, MSC_IN_EP, 64, 0x00),
+    MSC_DESCRIPTOR_INIT(MSC_INTF_NUM, MSC_OUT_EP, MSC_IN_EP, 64, 0x00),
+#endif
+#if (DAP_HID != 0)
+    USB_INTERFACE_DESCRIPTOR_INIT(
+        DAP_HID_INTF_NUM, 0x00, 0x02, USB_DEVICE_CLASS_HID, 0x00, 0x00, 0x05),
+    /* HID Descriptor */
+    0x09,                                   /* bLength */
+    0x21,                                   /* bDescriptorType: HID */
+    WBVAL(0x0111),                          /* bcdHID 1.11 */
+    0x00,                                   /* bCountryCode */
+    0x01,                                   /* bNumDescriptors */
+    0x22,                                   /* bDescriptorType: Report */
+    WBVAL(CMSIS_DAP_HID_REPORT_DESC_SIZE),  /* wDescriptorLength */
+    USB_ENDPOINT_DESCRIPTOR_INIT(
+        DAP_HID_IN_EP, USB_ENDPOINT_TYPE_INTERRUPT, DAP_HID_PACKET_SIZE, 0x01),
+    USB_ENDPOINT_DESCRIPTOR_INIT(
+        DAP_HID_OUT_EP, USB_ENDPOINT_TYPE_INTERRUPT, DAP_HID_PACKET_SIZE, 0x01),
 #endif
 };
+
+_Static_assert(sizeof(other_speed_config_desc) == USB_CONFIG_SIZE,
+               "App other_speed_config_desc length mismatch");
+
+#if (DAP_HID != 0)
+static __ALIGN_BEGIN const uint8_t dap_hid_report_desc[] __ALIGN_END = {
+    0x06, 0x00, 0xFF,              /* Usage Page (Vendor Defined 0xFF00) */
+    0x09, 0x01,                    /* Usage (Vendor Usage 1) */
+    0xA1, 0x01,                    /* Collection (Application) */
+    0x15, 0x00,                    /*   Logical Minimum (0) */
+    0x26, 0xFF, 0x00,              /*   Logical Maximum (255) */
+    0x75, 0x08,                    /*   Report Size (8) */
+    0x95, DAP_HID_PACKET_SIZE,     /*   Report Count (64) */
+    0x09, 0x01,                    /*   Usage (Vendor Usage 1) */
+    0x81, 0x02,                    /*   Input (Data,Var,Abs) */
+    0x95, DAP_HID_PACKET_SIZE,     /*   Report Count (64) */
+    0x09, 0x01,                    /*   Usage (Vendor Usage 1) */
+    0x91, 0x02,                    /*   Output (Data,Var,Abs) */
+    0x95, 0x01,                    /*   Report Count (1) */
+    0x09, 0x01,                    /*   Usage (Vendor Usage 1) */
+    0xB1, 0x02,                    /*   Feature (Data,Var,Abs) */
+    0xC0                           /* End Collection */
+};
+
+_Static_assert(sizeof(dap_hid_report_desc) == CMSIS_DAP_HID_REPORT_DESC_SIZE,
+               "App HID report descriptor length mismatch");
+
+/**
+ * @brief Return CMSIS-DAP v1 HID report descriptor and its byte length.
+ *
+ * @param len Output descriptor length in bytes.
+ *
+ * @return Pointer to HID report descriptor.
+ */
+const uint8_t *usb_desc_get_dap_hid_report(uint32_t *len)
+{
+    if (len != NULL)
+    {
+        *len = sizeof(dap_hid_report_desc);
+    }
+    return dap_hid_report_desc;
+}
+#endif
 
 /* String descriptors */
 static const uint8_t langid_desc[] = {
@@ -143,6 +220,8 @@ static const uint8_t langid_desc[] = {
 
 static const char string1_desc[] = "SecondHandCoder";
 static const char string2_desc[] = "CherryLink CMSIS-DAP";
+static const char string4_desc[] = "CherryLink CMSIS-DAP v2";
+static const char string5_desc[] = "CherryLink CMSIS-DAP v1";
 static char s_serial_str[25];
 
 /**
@@ -230,6 +309,10 @@ static const char *string_descriptor_callback(uint8_t speed, uint8_t index)
             return (const char *)string2_desc;
         case 3:
             return usb_desc_get_serial();
+        case 4:
+            return (const char *)string4_desc;
+        case 5:
+            return (const char *)string5_desc;
         default:
             return NULL;
     }

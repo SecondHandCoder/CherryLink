@@ -20,7 +20,7 @@ Thanks to the developers of the following open-source projects:
   - **Bootloader Partition**: `0x08000000 ~ 0x08001FFF` (`0x2000` / 8 KB)
   - **Application Partition**: `0x08002000 ~ 0x0801FFFF` (120 KB)
 - **USB PHY**: On-chip USBHS (480 Mbps High-Speed), `VID=0x1A86`, `PID=0x0204`
-  - **Application Mode**: `bcdDevice=0x0100`, 4-interface composite device (WinUSB DAP/Programmer + CDC ACM + USB-MSC)
+  - **Application Mode**: `bcdDevice=0x0100`, 5-interface composite device (WinUSB DAP v2 / Programmer + CDC ACM + USB-MSC + HID DAP v1)
   - **Bootloader Mode**: `bcdDevice=0x0101`, single-interface WinUSB
   - **Unique Serial Number**: Both App and Bootloader dynamically format the 96-bit hardware UID into a 24-character uppercase hex `iSerialNumber`, enabling multi-device disambiguation and cross-mode tracking.
 
@@ -68,16 +68,16 @@ The repository targets cross-platform (Windows / Linux / WSL) builds using **CMa
 ## Releases
 
 - **Release Page**: [CherryLink Releases](https://github.com/SecondHandCoder/CherryLink/releases)
-- **Versioning Scheme**: Uses date-based tags `vYYYYMMDD` as both the GitHub Release tag and the firmware product version (current version: `v20261202`), queryable via `ID_DAP_Info (0x00)` with `DAP_ID_PRODUCT_FW_VER (0x09)`.
+- **Versioning Scheme**: Uses date-based tags `vYYYYMMDD` as both the GitHub Release tag and the firmware product version (current version: `v20261203`), queryable via `ID_DAP_Info (0x00)` with `DAP_ID_PRODUCT_FW_VER (0x09)`.
 
 ## Features
 
 ### SWD / JTAG Debugging
 
-1. Uses a driverless USB WinUSB interface on Windows 10 and above (Windows 7 requires manual WinUSB driver installation), compatible with Keil, IAR, OpenOCD, and pyOCD.
+1. Exposes dual **CMSIS-DAP v2 (WinUSB bulk, 512 B packets, protocol `"2.0.0"`, interface `"CherryLink CMSIS-DAP v2"`)** and **CMSIS-DAP v1 (HID interrupt, 64 B reports, protocol `"1.2.0"`, interface `"CherryLink CMSIS-DAP v1"`)** interfaces, automatically compatible with legacy and modern versions of Keil, IAR, OpenOCD, and pyOCD (driverless on Windows 10+; on Windows 7, v1 HID works out of the box while v2 requires manual WinUSB driver installation).
 2. Maximum SWD clock speed: **18 Mb/s**; maximum JTAG clock speed: **9 Mb/s**.
 3. **High-Z by Default on Power-Up**: `dap_init()` defaults to `DAP_PORT_DISABLED`, keeping all target I/O pins and level-shifter direction lines in High-Z until `ID_DAP_Connect (0x02)` is received, and returning them to High-Z on `ID_DAP_Disconnect (0x03)`.
-4. Full `ID_DAP_Info` support (`0x01` Vendor, `0x02` Product, `0x03` 24-char UID serial number, `0x04` DAP version `"1.0.0"`, `0x09` product firmware version `vYYYYMMDD`).
+4. Full `ID_DAP_Info` support (`0x01` Vendor, `0x02` Product, `0x03` 24-char UID serial number, `0x04` DAP version dynamically reporting `"2.0.0"` / `"1.2.0"`, `0x09` product firmware version `vYYYYMMDD`).
 5. **Hardware-Cascaded Timestamp**: Uses `TIM2 + TIM3` cascaded in hardware as a 32-bit 144 MHz timer for CMSIS-DAP timestamps and microsecond delays without occupying the Cortex-M DWT unit.
 
 ### Serial Memory Programmer (SPI / I2C)

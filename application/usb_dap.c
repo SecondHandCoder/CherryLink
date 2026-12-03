@@ -20,11 +20,16 @@
 #include "prog_main.h"
 #endif
 
+#define DAP_TRANSPORT_BULK 0U
+#define DAP_TRANSPORT_HID  1U
+
 /* USB dap transfer info */
 typedef struct
 {
     uint8_t buffer[DAP_PACKET_SIZE]; /* transfer buffer */
     uint16_t buffer_size;            /* transfer buffer size */
+    uint8_t transport;               /* DAP_TRANSPORT_BULK or DAP_TRANSPORT_HID */
+    uint8_t reserved;
 } usb_transfer_t;
 
 /* USB dap request info */
@@ -50,6 +55,16 @@ static usb_dap_res_info_t usb_dap_resinfo;
 static struct usbd_interface dap_intf;
 static volatile uint8_t dap_usb_connected;
 static volatile uint8_t dap_res_busy;
+static volatile uint8_t dap_bulk_rx_ready;
+
+#if (DAP_HID != 0)
+static struct usbd_interface dap_hid_intf;
+static uint8_t dap_hid_rx_buf[DAP_HID_PACKET_SIZE] __ALIGNED(4);
+static volatile uint8_t dap_hid_rx_ready;
+static volatile uint16_t dap_hid_rx_len;
+static uint8_t dap_hid_idle_rate;
+static uint8_t dap_hid_protocol;
+#endif
 
 #if (DAP_PROG != 0)
 static volatile uint8_t dap_stream_active;
@@ -72,6 +87,73 @@ static struct usbd_endpoint dap_in_ep = {
     .ep_addr = DAP_IN_EP,
     .ep_cb = dap_in_callback,
 };
+
+#if (DAP_HID != 0)
+static void dap_hid_out_callback(uint8_t busid, uint8_t ep, uint32_t nbytes);
+static void dap_hid_in_callback(uint8_t busid, uint8_t ep, uint32_t nbytes);
+
+static struct usbd_endpoint dap_hid_out_ep = {
+    .ep_addr = DAP_HID_OUT_EP,
+    .ep_cb = dap_hid_out_callback,
+};
+
+static struct usbd_endpoint dap_hid_in_ep = {
+    .ep_addr = DAP_HID_IN_EP,
+    .ep_cb = dap_hid_in_callback,
+};
+
+/**
+ * @brief Handle HID class-specific control requests on EP0 for CMSIS-DAP v1 interface.
+ *
+ * @param busid USB bus index.
+ * @param setup Setup packet.
+ * @param data  Pointer to EP0 data buffer.
+ * @param len   Pointer to data length.
+ *
+ * @return 0 on success, -1 if unsupported.
+ */
+static int dap_hid_class_request_handler(uint8_t busid,
+                                         struct usb_setup_packet *setup,
+                                         uint8_t **data,
+                                         uint32_t *len)
+{
+    (void)busid;
+
+    switch (setup->bRequest)
+    {
+        case 0x01U: /* GET_REPORT */
+        {
+            uint32_t report_len =
+                (setup->wLength < DAP_HID_PACKET_SIZE) ? setup->wLength : DAP_HID_PACKET_SIZE;
+
+            if (report_len > 0U)
+            {
+                rt_memset(*data, 0, report_len);
+            }
+            *len = report_len;
+            return 0;
+        }
+        case 0x02U: /* GET_IDLE */
+            (*data)[0] = dap_hid_idle_rate;
+            *len = 1U;
+            return 0;
+        case 0x03U: /* GET_PROTOCOL */
+            (*data)[0] = dap_hid_protocol;
+            *len = 1U;
+            return 0;
+        case 0x09U: /* SET_REPORT */
+            return 0;
+        case 0x0AU: /* SET_IDLE */
+            dap_hid_idle_rate = (uint8_t)(setup->wValue >> 8);
+            return 0;
+        case 0x0BU: /* SET_PROTOCOL */
+            dap_hid_protocol = (uint8_t)(setup->wValue & 0xFFU);
+            return 0;
+        default:
+            return -1;
+    }
+}
+#endif
 
 #if (DAP_PROG != 0)
 /**
@@ -113,8 +195,43 @@ static void dap_out_callback(uint8_t busid, uint8_t ep, uint32_t nbytes)
     }
 #endif
     usb_dap_reqinfo.cur_req_buffer->buffer_size = (uint16_t)nbytes;
+    usb_dap_reqinfo.cur_req_buffer->transport = DAP_TRANSPORT_BULK;
+    dap_bulk_rx_ready = 1U;
     rt_sem_release(usb_dap_reqinfo.usb_req_sem);
 }
+
+#if (DAP_HID != 0)
+/**
+ * @brief USB DAP HID Interrupt-OUT completion callback.
+ *
+ * @param busid  USB bus index.
+ * @param ep     USB endpoint address.
+ * @param nbytes Size of received HID report.
+ */
+static void dap_hid_out_callback(uint8_t busid, uint8_t ep, uint32_t nbytes)
+{
+    (void)busid;
+    (void)ep;
+    dap_hid_rx_len = (uint16_t)nbytes;
+    dap_hid_rx_ready = 1U;
+    rt_sem_release(usb_dap_reqinfo.usb_req_sem);
+}
+
+/**
+ * @brief USB DAP HID Interrupt-IN completion callback (fixed 64-byte report, no ZLP).
+ *
+ * @param busid  USB bus index.
+ * @param ep     USB endpoint address.
+ * @param nbytes Size of transmitted HID report.
+ */
+static void dap_hid_in_callback(uint8_t busid, uint8_t ep, uint32_t nbytes)
+{
+    (void)busid;
+    (void)ep;
+    (void)nbytes;
+    rt_completion_done(&usb_dap_resinfo.send_completion);
+}
+#endif
 
 /**
  * @brief USB DAP Bulk-IN completion callback.
@@ -166,6 +283,93 @@ static void usb_dap_req_thread(void *arg)
     {
         if (rt_sem_take(usb_dap_reqinfo.usb_req_sem, RT_WAITING_FOREVER) == RT_EOK)
         {
+            uint8_t src = DAP_TRANSPORT_BULK;
+
+#if (DAP_HID != 0)
+            rt_base_t level = rt_hw_interrupt_disable();
+
+            if (dap_bulk_rx_ready)
+            {
+                dap_bulk_rx_ready = 0U;
+                src = DAP_TRANSPORT_BULK;
+            }
+            else if (dap_hid_rx_ready)
+            {
+                dap_hid_rx_ready = 0U;
+                src = DAP_TRANSPORT_HID;
+            }
+            else
+            {
+                rt_hw_interrupt_enable(level);
+                continue;
+            }
+            rt_hw_interrupt_enable(level);
+
+            if (src == DAP_TRANSPORT_HID)
+            {
+                uint16_t rx_len = dap_hid_rx_len;
+
+                if ((rx_len > 0U) && (dap_hid_rx_buf[0] == ID_DAP_TransferAbort))
+                {
+                    dap_do_abort();
+                    if (dap_usb_connected)
+                    {
+                        usbd_ep_start_read(
+                            0, DAP_HID_OUT_EP, dap_hid_rx_buf, DAP_HID_PACKET_SIZE);
+                    }
+                }
+                else if (rx_len > 0U)
+                {
+                    usb_transfer_t *hid_req = (usb_transfer_t *)rt_mp_alloc(
+                        usb_dap_reqinfo.usb_req_mempool, RT_WAITING_FOREVER);
+
+                    if (hid_req != RT_NULL)
+                    {
+                        uint16_t copy_len =
+                            (rx_len > DAP_HID_PACKET_SIZE) ? DAP_HID_PACKET_SIZE : rx_len;
+
+                        rt_memcpy(hid_req->buffer, dap_hid_rx_buf, copy_len);
+                        if (copy_len < DAP_HID_PACKET_SIZE)
+                        {
+                            rt_memset(hid_req->buffer + copy_len,
+                                      0,
+                                      DAP_HID_PACKET_SIZE - copy_len);
+                        }
+                        hid_req->buffer_size = copy_len;
+                        hid_req->transport = DAP_TRANSPORT_HID;
+                    }
+
+                    /* Re-arm HID OUT before mailbox send so abort can be received promptly */
+                    if (dap_usb_connected)
+                    {
+                        usbd_ep_start_read(
+                            0, DAP_HID_OUT_EP, dap_hid_rx_buf, DAP_HID_PACKET_SIZE);
+                    }
+
+                    if (hid_req != RT_NULL)
+                    {
+                        if (rt_mb_send_wait(usb_dap_reqinfo.usb_req_mailbox,
+                                            (rt_ubase_t)hid_req,
+                                            RT_WAITING_FOREVER) != RT_EOK)
+                        {
+                            rt_mp_free(hid_req);
+                        }
+                    }
+                }
+                else
+                {
+                    if (dap_usb_connected)
+                    {
+                        usbd_ep_start_read(
+                            0, DAP_HID_OUT_EP, dap_hid_rx_buf, DAP_HID_PACKET_SIZE);
+                    }
+                }
+                continue;
+            }
+#else
+            dap_bulk_rx_ready = 0U;
+#endif
+
             if (usb_dap_reqinfo.cur_req_buffer->buffer[0] == ID_DAP_TransferAbort)
             {
                 dap_do_abort();
@@ -179,21 +383,21 @@ static void usb_dap_req_thread(void *arg)
 
                 if (enter_stream)
                 {
-                    rt_base_t level;
+                    rt_base_t stream_level;
 
                     /* Wait until any previous standard DAP response finishes IN transfer */
                     while (dap_res_busy && dap_usb_connected)
                     {
                         rt_thread_mdelay(1);
                     }
-                    level = rt_hw_interrupt_disable();
+                    stream_level = rt_hw_interrupt_disable();
                     rt_completion_init(&dap_stream_done_comp);
                     rt_completion_init(&dap_stream_in_comp);
                     rt_completion_init(&dap_stream_out_comp);
                     dap_stream_in_need_zlp = 0U;
                     dap_stream_out_len = 0U;
                     dap_stream_active = 1U;
-                    rt_hw_interrupt_enable(level);
+                    rt_hw_interrupt_enable(stream_level);
                 }
 #endif
                 if (rt_mb_send_wait(usb_dap_reqinfo.usb_req_mailbox,
@@ -238,6 +442,14 @@ static void usb_dap_res_thread(void *arg)
                        (rt_ubase_t *)&usb_transfer,
                        RT_WAITING_FOREVER) == RT_EOK)
         {
+            uint8_t ep = DAP_IN_EP;
+
+#if (DAP_HID != 0)
+            if (usb_transfer->transport == DAP_TRANSPORT_HID)
+            {
+                ep = DAP_HID_IN_EP;
+            }
+#endif
             dap_res_busy = 1U;
             rt_completion_init(&usb_dap_resinfo.send_completion);
             do
@@ -247,7 +459,7 @@ static void usb_dap_res_thread(void *arg)
                     break;
                 }
                 if (usbd_ep_start_write(0,
-                                        DAP_IN_EP,
+                                        ep,
                                         usb_transfer->buffer,
                                         usb_transfer->buffer_size) != 0)
                 {
@@ -277,12 +489,22 @@ static void dap_process_thread(void *arg)
                        (rt_ubase_t *)&usb_transfer,
                        RT_WAITING_FOREVER) == RT_EOK)
         {
+            uint8_t transport = usb_transfer->transport;
+            uint16_t max_pkt_size = DAP_PACKET_SIZE;
             uint16_t resp_len;
 
+#if (DAP_HID != 0)
+            if (transport == DAP_TRANSPORT_HID)
+            {
+                max_pkt_size = DAP_HID_PACKET_SIZE;
+            }
+#endif
             usb_dap_resinfo.cur_res_buffer = (usb_transfer_t *)rt_mp_alloc(
                 usb_dap_resinfo.usb_res_mempool, RT_WAITING_FOREVER);
-            resp_len = dap_request_handler(
-                usb_transfer->buffer, usb_dap_resinfo.cur_res_buffer->buffer, DAP_PACKET_SIZE);
+            resp_len = dap_request_handler(usb_transfer->buffer,
+                                           usb_dap_resinfo.cur_res_buffer->buffer,
+                                           max_pkt_size,
+                                           (transport == DAP_TRANSPORT_HID) ? 1U : 0U);
             rt_mp_free(usb_transfer);
 
             if (resp_len == 0U)
@@ -291,7 +513,24 @@ static void dap_process_thread(void *arg)
             }
             else
             {
+#if (DAP_HID != 0)
+                if (transport == DAP_TRANSPORT_HID)
+                {
+                    if (resp_len > DAP_HID_PACKET_SIZE)
+                    {
+                        resp_len = DAP_HID_PACKET_SIZE;
+                    }
+                    if (resp_len < DAP_HID_PACKET_SIZE)
+                    {
+                        rt_memset(usb_dap_resinfo.cur_res_buffer->buffer + resp_len,
+                                  0,
+                                  DAP_HID_PACKET_SIZE - resp_len);
+                    }
+                    resp_len = DAP_HID_PACKET_SIZE;
+                }
+#endif
                 usb_dap_resinfo.cur_res_buffer->buffer_size = resp_len;
+                usb_dap_resinfo.cur_res_buffer->transport = transport;
                 rt_mb_send_wait(usb_dap_resinfo.usb_res_mailbox,
                                 (rt_ubase_t)usb_dap_resinfo.cur_res_buffer,
                                 RT_WAITING_FOREVER);
@@ -477,6 +716,26 @@ void usb_dap_register(uint8_t busid)
     usbd_add_endpoint(busid, &dap_in_ep);
 }
 
+#if (DAP_HID != 0)
+/**
+ * @brief Register CMSIS-DAP v1 HID interface and interrupt endpoints.
+ *
+ * @param busid USB bus index.
+ */
+void usb_dap_hid_register(uint8_t busid)
+{
+    uint32_t report_len = 0U;
+
+    dap_hid_intf.class_interface_handler = dap_hid_class_request_handler;
+    dap_hid_intf.hid_report_descriptor = usb_desc_get_dap_hid_report(&report_len);
+    dap_hid_intf.hid_report_descriptor_len = report_len;
+
+    usbd_add_interface(busid, &dap_hid_intf);
+    usbd_add_endpoint(busid, &dap_hid_in_ep);
+    usbd_add_endpoint(busid, &dap_hid_out_ep);
+}
+#endif
+
 /**
  * @brief Create IPC objects and threads for DAP USB transfer handling.
  */
@@ -486,6 +745,13 @@ void usb_dap_thread_init(void)
 
     dap_usb_connected = 0U;
     dap_res_busy = 0U;
+    dap_bulk_rx_ready = 0U;
+#if (DAP_HID != 0)
+    dap_hid_rx_ready = 0U;
+    dap_hid_rx_len = 0U;
+    dap_hid_idle_rate = 0U;
+    dap_hid_protocol = 1U;
+#endif
 #if (DAP_PROG != 0)
     dap_stream_active = 0U;
     dap_stream_in_need_zlp = 0U;
@@ -540,6 +806,11 @@ void usb_dap_thread_init(void)
 void usb_dap_transfer_start(void)
 {
     dap_usb_connected = 1U;
+    dap_bulk_rx_ready = 0U;
+#if (DAP_HID != 0)
+    dap_hid_rx_ready = 0U;
+    dap_hid_rx_len = 0U;
+#endif
 #if (DAP_PROG != 0)
     dap_stream_active = 0U;
     dap_stream_in_need_zlp = 0U;
@@ -555,6 +826,9 @@ void usb_dap_transfer_start(void)
         usbd_ep_start_read(
             0, DAP_OUT_EP, usb_dap_reqinfo.cur_req_buffer->buffer, DAP_PACKET_SIZE);
     }
+#if (DAP_HID != 0)
+    usbd_ep_start_read(0, DAP_HID_OUT_EP, dap_hid_rx_buf, DAP_HID_PACKET_SIZE);
+#endif
 }
 
 /**
@@ -565,6 +839,11 @@ void usb_dap_usb_reset(void)
     rt_base_t level = rt_hw_interrupt_disable();
 
     dap_usb_connected = 0U;
+    dap_bulk_rx_ready = 0U;
+#if (DAP_HID != 0)
+    dap_hid_rx_ready = 0U;
+    dap_hid_rx_len = 0U;
+#endif
 #if (DAP_PROG != 0)
     dap_stream_in_need_zlp = 0U;
     dap_stream_out_len = 0U;
