@@ -225,10 +225,19 @@ void prog_bus_spi_cs(uint8_t active)
     if (active != 0U)
     {
         DAP_SWD_TMS_TO_LOW();
+        dap_delay_cycles(16U); /* tSLCH guard (~111 ns @ 144 MHz) */
     }
     else
     {
+        if ((JTAG_SPI_BASE->CTLR1 & SPI_CTLR1_SPE) != 0U)
+        {
+            while (JTAG_SPI_BASE->STATR & SPI_STATR_BSY)
+            {
+            }
+        }
+        dap_delay_cycles(16U); /* tCHSH guard */
         DAP_SWD_TMS_TO_HIGH();
+        dap_delay_cycles(16U); /* tSHSL guard */
     }
 }
 
@@ -278,6 +287,9 @@ int prog_bus_spi_xfer(const uint8_t *tx_buf, uint8_t *rx_buf, uint32_t len)
             {
                 rx_buf[i] = rx_val;
             }
+        }
+        while (JTAG_SPI_BASE->STATR & SPI_STATR_BSY)
+        {
         }
         return 0;
     }

@@ -6,7 +6,7 @@
 #define DAP_FW_VER_V1      "1.2.0"
 #define CHERRYLINK_VENDOR  "SecondHandCoder"
 #define CHERRYLINK_PRODUCT "CherryLink CMSIS-DAP"
-#define CHERRYLINK_FW_VER  "v20261203"
+#define CHERRYLINK_FW_VER  "v20261205"
 
 // DAP Command IDs
 #define ID_DAP_Info               0x00U
