@@ -68,7 +68,7 @@ CherryLink/
 ## 版本发布
 
 - **发布地址**：[CherryLink Releases](https://github.com/SecondHandCoder/CherryLink/releases)
-- **版本命名规范**：以日期 `vYYYYMMDD` 作为发布标签与固件产品版本号（当前版本：`v20261205`），可通过 `ID_DAP_Info (0x00)` 查询 `DAP_ID_PRODUCT_FW_VER (0x09)` 获取。
+- **版本命名规范**：以日期 `vYYYYMMDD` 作为发布标签与固件产品版本号（当前版本：`v20261207`），可通过 `ID_DAP_Info (0x00)` 查询 `DAP_ID_PRODUCT_FW_VER (0x09)` 获取。
 
 ## 功能描述
 

@@ -68,7 +68,7 @@ The repository targets cross-platform (Windows / Linux / WSL) builds using **CMa
 ## Releases
 
 - **Release Page**: [CherryLink Releases](https://github.com/SecondHandCoder/CherryLink/releases)
-- **Versioning Scheme**: Uses date-based tags `vYYYYMMDD` as both the GitHub Release tag and the firmware product version (current version: `v20261205`), queryable via `ID_DAP_Info (0x00)` with `DAP_ID_PRODUCT_FW_VER (0x09)`.
+- **Versioning Scheme**: Uses date-based tags `vYYYYMMDD` as both the GitHub Release tag and the firmware product version (current version: `v20261207`), queryable via `ID_DAP_Info (0x00)` with `DAP_ID_PRODUCT_FW_VER (0x09)`.
 
 ## Features
 
