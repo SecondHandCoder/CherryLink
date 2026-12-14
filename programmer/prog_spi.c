@@ -13,6 +13,7 @@
 #if (DAP_PROG != 0)
 
 #include <rtthread.h>
+#include "app_led.h"
 #include "ch32f205_dap_config.h"
 #include "ch32f205_prog_bus.h"
 #include "ch32f20x.h"
@@ -80,6 +81,7 @@ static uint8_t spi_wait_wip(uint32_t timeout_ms)
 
     while (1)
     {
+        app_led_activity();
         rt_thread_mdelay(1);
         if (prog_is_aborted())
         {
@@ -238,6 +240,8 @@ static uint32_t spi_cmd_read_stream(const uint8_t *req)
         uint8_t *cur_buf = (cur == 0U) ? buf0 : buf1;
         uint8_t send_zlp;
 
+        app_led_activity();
+
         if (prog_is_aborted())
         {
             status = PROG_STATUS_ERR_ABORT;
@@ -366,6 +370,8 @@ static uint32_t spi_cmd_write_stream(const uint8_t *req)
     {
         uint8_t *cur_buf = (cur == 0U) ? buf0 : buf1;
         uint32_t offset = 0U;
+
+        app_led_activity();
 
         next_armed = 0U;
         if (rx_rem > 0U)
@@ -528,6 +534,8 @@ static uint32_t spi_cmd_crc32(const uint8_t *req, uint8_t *resp)
     while (remaining > 0U)
     {
         uint32_t chunk = (remaining > PROG_STREAM_CHUNK_SIZE) ? PROG_STREAM_CHUNK_SIZE : remaining;
+
+        app_led_activity();
 
         if (prog_is_aborted())
         {

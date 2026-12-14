@@ -22,6 +22,9 @@ extern void usb_cdc_thread_init(void);
 extern void usb_cdc_dma_init(void);
 extern void usb_cdc_transfer_start(void);
 extern void usb_cdc_usb_reset(void);
+extern void usb_cdc_suspend_for_prog(void);
+extern void usb_cdc_resume_from_prog(void);
+extern void usb_cdc_request_resume_from_isr(void);
 
 #ifdef __cplusplus
 }

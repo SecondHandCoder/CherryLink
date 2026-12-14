@@ -10,6 +10,7 @@
  */
 
 #include "usb_app.h"
+#include "app_led.h"
 #include "usb_desc.h"
 #include "usb_dap.h"
 #include "usb_cdc.h"
@@ -34,6 +35,7 @@ static void usbd_event_handler(uint8_t busid, uint8_t event)
     {
         case USBD_EVENT_RESET:
         case USBD_EVENT_DISCONNECTED:
+            app_led_on_usb_reset();
             usb_dap_usb_reset();
 #if (DAP_UART != 0)
             usb_cdc_usb_reset();

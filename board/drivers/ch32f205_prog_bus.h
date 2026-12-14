@@ -23,12 +23,15 @@ extern "C" {
 extern void prog_bus_release_all(void);
 extern void prog_bus_set_reset_pin(uint8_t high);
 
-/* 25/95 Hardware SPI2 + DMA1 Ch4/Ch5 */
+/* 25/95 Hardware SPI2 + DMA1 Ch4/Ch5 (and ISD2360 SPI Mode 3 + RDY) */
 extern void prog_bus_spi_init(uint32_t clk_hz, uint32_t *actual_hz);
+extern void prog_bus_spi_init_ex(uint32_t clk_hz, uint8_t spi_mode, uint32_t *actual_hz);
 extern void prog_bus_spi_deinit(void);
 extern void prog_bus_spi_cs(uint8_t active);
 extern uint8_t prog_bus_spi_xfer_byte(uint8_t tx_byte);
 extern int prog_bus_spi_xfer(const uint8_t *tx_buf, uint8_t *rx_buf, uint32_t len);
+extern void prog_bus_isd_init(uint32_t clk_hz, uint32_t *actual_hz);
+extern uint8_t prog_bus_isd_rdy_read(void);
 
 /* 24 Software bidirectional I2C (TCK=SCL, TMS=SDA) */
 extern void prog_bus_i2c_init(uint32_t clk_hz, uint32_t *actual_hz);

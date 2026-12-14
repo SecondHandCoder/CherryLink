@@ -9,6 +9,7 @@
  */
 
 #include "usb_app.h"
+#include "app_led.h"
 #include "usb_cdc.h"
 #include "dap_main.h"
 #include "rtthread.h"
@@ -26,6 +27,7 @@
 int main(void)
 {
     dap_init();
+    app_led_init();
     usb_app_thread_init();
     usb_sdcard_preinit();
     usb_app_interface_init();

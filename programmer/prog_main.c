@@ -13,11 +13,14 @@
 #if (DAP_PROG != 0)
 
 #include <rtthread.h>
+#include "app_led.h"
 #include "ch32f205_prog_bus.h"
 #include "ch32f20x.h"
 #include "dap_main.h"
 #include "prog_i2c.h"
+#include "prog_isd.h"
 #include "prog_spi.h"
+#include "usb_cdc.h"
 #include "usb_dap.h"
 
 typedef struct
@@ -124,6 +127,11 @@ void prog_on_usb_reset(void)
     {
         /* Pure register release is ISR-safe; heap buffer is freed in thread context */
         prog_bus_release_all();
+        if (s_prog_ctx.bus_mode == PROG_BUS_ISD2360)
+        {
+            usb_cdc_request_resume_from_isr();
+        }
+        app_led_set_prog_active(0U);
     }
 }
 
@@ -132,6 +140,8 @@ void prog_on_usb_reset(void)
  */
 void prog_force_exit(void)
 {
+    uint8_t prev_mode = s_prog_ctx.bus_mode;
+
     prog_bus_release_all();
     if (s_prog_ctx.buf_base != RT_NULL)
     {
@@ -142,6 +152,11 @@ void prog_force_exit(void)
     s_prog_ctx.bus_mode = PROG_BUS_NONE;
     s_prog_ctx.abort_flag = 0U;
     s_prog_ctx.actual_clk_hz = 0U;
+    app_led_set_prog_active(0U);
+    if (prev_mode == PROG_BUS_ISD2360)
+    {
+        usb_cdc_resume_from_prog();
+    }
     dap_exit_prog_port();
 }
 
@@ -150,7 +165,7 @@ void prog_force_exit(void)
  */
 static uint32_t prog_cmd_get_info(uint8_t *resp)
 {
-    uint32_t caps = PROG_CAP_SPI | PROG_CAP_I2C | PROG_CAP_RESET_PIN |
+    uint32_t caps = PROG_CAP_SPI | PROG_CAP_I2C | PROG_CAP_ISD2360 | PROG_CAP_RESET_PIN |
                     PROG_CAP_CRC32 | PROG_CAP_STREAM;
 
     resp[0] = PROG_SUB_GET_INFO;
@@ -173,7 +188,7 @@ static uint32_t prog_cmd_enter(const uint8_t *req, uint8_t *resp)
     uint32_t clk_hz = __UNALIGNED_UINT32_READ(req + 3);
     uint32_t actual_hz = 0U;
 
-    if ((bus_mode != PROG_BUS_SPI) && (bus_mode != PROG_BUS_I2C))
+    if ((bus_mode != PROG_BUS_SPI) && (bus_mode != PROG_BUS_I2C) && (bus_mode != PROG_BUS_ISD2360))
     {
         resp[0] = PROG_SUB_ENTER;
         resp[1] = PROG_STATUS_ERR_PARAM;
@@ -184,6 +199,10 @@ static uint32_t prog_cmd_enter(const uint8_t *req, uint8_t *resp)
 
     /* Cleanly re-enter if already active or recovering from prior USB disconnect */
     prog_bus_release_all();
+    if ((s_prog_ctx.bus_mode == PROG_BUS_ISD2360) && (bus_mode != PROG_BUS_ISD2360))
+    {
+        usb_cdc_resume_from_prog();
+    }
     dap_enter_prog_port();
 
     if (s_prog_ctx.buf_base == RT_NULL)
@@ -191,6 +210,10 @@ static uint32_t prog_cmd_enter(const uint8_t *req, uint8_t *resp)
         s_prog_ctx.buf_base = (uint8_t *)rt_malloc(PROG_BUF_TOTAL_SIZE);
         if (s_prog_ctx.buf_base == RT_NULL)
         {
+            if (s_prog_ctx.bus_mode == PROG_BUS_ISD2360)
+            {
+                usb_cdc_resume_from_prog();
+            }
             dap_exit_prog_port();
             s_prog_ctx.active = 0U;
             s_prog_ctx.bus_mode = PROG_BUS_NONE;
@@ -207,9 +230,14 @@ static uint32_t prog_cmd_enter(const uint8_t *req, uint8_t *resp)
     {
         prog_bus_spi_init(clk_hz, &actual_hz);
     }
-    else
+    else if (bus_mode == PROG_BUS_I2C)
     {
         prog_bus_i2c_init(clk_hz, &actual_hz);
+    }
+    else
+    {
+        usb_cdc_suspend_for_prog();
+        prog_bus_isd_init(clk_hz, &actual_hz);
     }
 
     if (flags & PROG_ENTER_FLAG_RST_LOW)
@@ -224,6 +252,7 @@ static uint32_t prog_cmd_enter(const uint8_t *req, uint8_t *resp)
     s_prog_ctx.active = 1U;
     s_prog_ctx.bus_mode = bus_mode;
     s_prog_ctx.actual_clk_hz = actual_hz;
+    app_led_set_prog_active(1U);
 
     resp[0] = PROG_SUB_ENTER;
     resp[1] = PROG_STATUS_OK;
@@ -262,7 +291,8 @@ static uint32_t prog_cmd_set_pin(const uint8_t *req, uint8_t *resp)
     {
         prog_bus_set_reset_pin((pin_val & PROG_PIN_RESET) ? 1U : 0U);
     }
-    if ((pin_mask & PROG_PIN_CS) && (s_prog_ctx.bus_mode == PROG_BUS_SPI))
+    if ((pin_mask & PROG_PIN_CS) &&
+        ((s_prog_ctx.bus_mode == PROG_BUS_SPI) || (s_prog_ctx.bus_mode == PROG_BUS_ISD2360)))
     {
         prog_bus_spi_cs((pin_val & PROG_PIN_CS) ? 0U : 1U);
     }
@@ -311,6 +341,10 @@ uint32_t prog_vendor_handler(const uint8_t *request, uint8_t *response, uint16_t
         {
             return prog_spi_handle(sub_cmd, request, response, max_resp_len);
         }
+        if ((sub_cmd == PROG_SUB_ISD_READ_STREAM) || (sub_cmd == PROG_SUB_ISD_WRITE_STREAM))
+        {
+            return prog_isd_handle(sub_cmd, request, response, max_resp_len);
+        }
         response[0] = sub_cmd;
         response[1] = PROG_STATUS_ERR_STATE;
         return ((uint32_t)2U << 16) | 1U;
@@ -337,6 +371,7 @@ uint32_t prog_vendor_handler(const uint8_t *request, uint8_t *response, uint16_t
             response[1] = PROG_STATUS_ERR_STATE;
             return ((uint32_t)2U << 16) | 1U;
         }
+        app_led_activity();
         return prog_spi_handle(sub_cmd, request, response, max_resp_len);
     }
 
@@ -348,7 +383,35 @@ uint32_t prog_vendor_handler(const uint8_t *request, uint8_t *response, uint16_t
             response[1] = PROG_STATUS_ERR_STATE;
             return ((uint32_t)2U << 16) | 1U;
         }
+        app_led_activity();
         return prog_i2c_handle(sub_cmd, request, response, max_resp_len);
+    }
+
+    if (group == 0x30U)
+    {
+        if (s_prog_ctx.bus_mode != PROG_BUS_ISD2360)
+        {
+            if ((sub_cmd == PROG_SUB_ISD_READ_STREAM) || (sub_cmd == PROG_SUB_ISD_WRITE_STREAM))
+            {
+                static uint8_t s_isd_err_pkt[16] __ALIGNED(4);
+
+                s_isd_err_pkt[0] = PROG_CMD_VENDOR_ID;
+                s_isd_err_pkt[1] = sub_cmd;
+                s_isd_err_pkt[2] = PROG_STATUS_ERR_STATE;
+                __UNALIGNED_UINT32_WRITE(s_isd_err_pkt + 3, 0U);
+                __UNALIGNED_UINT32_WRITE(s_isd_err_pkt + 7, 0U);
+                s_isd_err_pkt[11] = 0U;
+                s_isd_err_pkt[12] = 0U;
+                (void)usb_dap_stream_write(s_isd_err_pkt, 13U, 0U, 1000U);
+                usb_dap_stream_finish();
+                return PROG_STREAM_HANDLED;
+            }
+            response[0] = sub_cmd;
+            response[1] = PROG_STATUS_ERR_STATE;
+            return ((uint32_t)2U << 16) | 1U;
+        }
+        app_led_activity();
+        return prog_isd_handle(sub_cmd, request, response, max_resp_len);
     }
 
     response[0] = sub_cmd;

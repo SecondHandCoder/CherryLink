@@ -16,6 +16,7 @@
 #include <completion.h>
 #include "ch32f205_clk.h"
 #include "ch32f205_time.h"
+#include "ch32f205_cdc_uart.h"
 
 #define PROG_SPI_DMA_RX_CH        DMA1_Channel4
 #define PROG_SPI_DMA_TX_CH        DMA1_Channel5
@@ -120,12 +121,13 @@ void DMA1_Channel4_IRQHandler(void)
 }
 
 /**
- * @brief Initialize SPI2 master and DMA1 Ch4/Ch5 for 25/95 SPI Flash/EEPROM.
+ * @brief Initialize SPI2 master and DMA1 Ch4/Ch5 with selectable SPI mode (0 or 3).
  *
  * @param clk_hz    Requested SPI clock frequency in Hz.
+ * @param spi_mode  SPI clock mode (0 = CPOL0/CPHA0, 3 = CPOL1/CPHA1).
  * @param actual_hz Output actual configured SPI clock frequency in Hz (optional).
  */
-void prog_bus_spi_init(uint32_t clk_hz, uint32_t *actual_hz)
+void prog_bus_spi_init_ex(uint32_t clk_hz, uint8_t spi_mode, uint32_t *actual_hz)
 {
     static const uint16_t br_bits[7] = {
         SPI_CTLR1_BR_PRE4,   /* PCLK1 / 4   = 18.0 MHz */
@@ -138,6 +140,7 @@ void prog_bus_spi_init(uint32_t clk_hz, uint32_t *actual_hz)
     };
     static const uint16_t br_divs[7] = {4U, 8U, 16U, 32U, 64U, 128U, 256U};
     uint32_t sel_idx = 1U; /* Default 9 MHz */
+    uint16_t mode_bits = (spi_mode == 3U) ? (SPI_CTLR1_CPOL | SPI_CTLR1_CPHA) : 0U;
 
     if (s_spi_dma_comp_inited == 0U)
     {
@@ -162,21 +165,20 @@ void prog_bus_spi_init(uint32_t clk_hz, uint32_t *actual_hz)
 
     prog_bus_common_gpio_clk_en();
 
-    /* Configure level-shifter directions and pins for SPI2 + CS#(TMS) */
-    CTRL0_TO_OPP();
-    CTRL1_TO_OPP();
-    CTRL2_TO_OPP();
-
+    /* Configure SPI2 AF and idle pin states before enabling level-shifter outputs */
     DAP_SWD_TMS_TO_HIGH();
     DAP_SWD_TMS_MO_TO_OPP();
-    DAP_SWD_TMS_TO_OUT();
 
+    if (spi_mode == 3U)
+    {
+        DAP_JTAG_TCK_TO_HIGH();
+    }
+    else
+    {
+        DAP_JTAG_TCK_TO_LOW();
+    }
     DAP_JTAG_TCK_TO_APP();
-    DAP_TCK_TO_OUT();
-
     DAP_JTAG_TDI_TO_APP();
-    DAP_JTAG_TDI_TO_OUT();
-
     DAP_JTAG_TDO_TO_FIN();
 
     RCC->AHBPCENR |= RCC_DMA1EN;
@@ -184,8 +186,8 @@ void prog_bus_spi_init(uint32_t clk_hz, uint32_t *actual_hz)
 
     JTAG_SPI_BASE->CTLR1 = 0U;
     JTAG_SPI_BASE->CTLR2 = 0U;
-    JTAG_SPI_BASE->CTLR1 =
-        SPI_CTLR1_MSTR | SPI_CTLR1_SSM | SPI_CTLR1_SSI | br_bits[sel_idx] | SPI_CTLR1_SPE;
+    JTAG_SPI_BASE->CTLR1 = SPI_CTLR1_MSTR | SPI_CTLR1_SSM | SPI_CTLR1_SSI | br_bits[sel_idx] |
+                           mode_bits | SPI_CTLR1_SPE;
 
     PROG_SPI_DMA_RX_CH->CFGR = 0U;
     PROG_SPI_DMA_TX_CH->CFGR = 0U;
@@ -194,10 +196,54 @@ void prog_bus_spi_init(uint32_t clk_hz, uint32_t *actual_hz)
     NVIC_SetPriority(DMA1_Channel4_IRQn, 5);
     NVIC_EnableIRQ(DMA1_Channel4_IRQn);
 
+    /* Enable level-shifter outputs after SPI2 clock idle polarity is active */
+    CTRL0_TO_OPP();
+    CTRL1_TO_OPP();
+    CTRL2_TO_OPP();
+    DAP_SWD_TMS_TO_OUT();
+    DAP_TCK_TO_OUT();
+    DAP_JTAG_TDI_TO_OUT();
+
     if (actual_hz != RT_NULL)
     {
         *actual_hz = Pclk1Clock / br_divs[sel_idx];
     }
+}
+
+/**
+ * @brief Initialize SPI2 master (Mode 0) and DMA1 Ch4/Ch5 for 25/95 SPI Flash/EEPROM.
+ *
+ * @param clk_hz    Requested SPI clock frequency in Hz.
+ * @param actual_hz Output actual configured SPI clock frequency in Hz (optional).
+ */
+void prog_bus_spi_init(uint32_t clk_hz, uint32_t *actual_hz)
+{
+    prog_bus_spi_init_ex(clk_hz, 0U, actual_hz);
+}
+
+/**
+ * @brief Initialize SPI2 Mode 3 and RX (PA3) floating input for ISD2360 programming.
+ *
+ * @param clk_hz    Requested SPI clock frequency in Hz (0 defaults to 2.25 MHz).
+ * @param actual_hz Output actual configured SPI clock frequency in Hz (optional).
+ */
+void prog_bus_isd_init(uint32_t clk_hz, uint32_t *actual_hz)
+{
+    uint32_t target_clk = (clk_hz != 0U) ? clk_hz : 2250000U;
+
+    prog_bus_spi_init_ex(target_clk, 3U, actual_hz);
+    PERIPHERAL_GPIO_USART_RX_RCC_EN();
+    USART_RX_TO_FIN();
+}
+
+/**
+ * @brief Read ISD2360 RDY/BSYB pin state mapped to CN1 RX (PA3).
+ *
+ * @return 1 if RDY is high (ready), 0 if busy.
+ */
+uint8_t prog_bus_isd_rdy_read(void)
+{
+    return ((PERIPHERAL_GPIO_USART_RX_IDX->INDR & PERIPHERAL_GPIO_USART_RX_PIN) != 0U) ? 1U : 0U;
 }
 
 /**

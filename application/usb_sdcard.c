@@ -9,6 +9,7 @@
  */
 
 #include "usb_sdcard.h"
+#include "app_led.h"
 #include "ch32f205_sdio.h"
 #include "ch32f205_time.h"
 #include "ch32f205_config.h"
@@ -103,6 +104,7 @@ int usbd_msc_sector_read(uint8_t busid, uint8_t lun, uint32_t sector, uint8_t *b
     }
 
     nblocks = length / SDIO_BLOCKSIZE;
+    app_led_activity();
     rt_mutex_take(&s_sdio_mutex, RT_WAITING_FOREVER);
     err = sdio_read_blocks_unlocked(buffer, sector, nblocks);
     if (err != SD_OK)
@@ -137,6 +139,7 @@ int usbd_msc_sector_write(uint8_t busid, uint8_t lun, uint32_t sector, uint8_t *
     }
 
     nblocks = length / SDIO_BLOCKSIZE;
+    app_led_activity();
     rt_mutex_take(&s_sdio_mutex, RT_WAITING_FOREVER);
     err = sdio_write_blocks_unlocked(buffer, sector, nblocks);
     if (err != SD_OK)
@@ -2049,6 +2052,7 @@ int usbd_msc_sector_read_stream(uint8_t busid, uint8_t lun, uint32_t sector, uin
     }
 
     nblocks = length / SDIO_BLOCKSIZE;
+    app_led_activity();
     rt_mutex_take(&s_sdio_mutex, RT_WAITING_FOREVER);
     err = sdio_stream_read_chunk_unlocked(buffer,
                                           sector,
@@ -2089,6 +2093,7 @@ int usbd_msc_sector_write_stream(uint8_t busid, uint8_t lun, uint32_t sector, ui
     }
 
     nblocks = length / SDIO_BLOCKSIZE;
+    app_led_activity();
     rt_mutex_take(&s_sdio_mutex, RT_WAITING_FOREVER);
     err = sdio_stream_write_chunk_unlocked(buffer,
                                            sector,

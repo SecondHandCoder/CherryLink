@@ -31,6 +31,7 @@ extern "C" {
 /* Capability bitmask returned by PROG_SUB_GET_INFO */
 #define PROG_CAP_SPI           (1U << 0)
 #define PROG_CAP_I2C           (1U << 1)
+#define PROG_CAP_ISD2360       (1U << 2)
 #define PROG_CAP_RESET_PIN     (1U << 3)
 #define PROG_CAP_CRC32         (1U << 4)
 #define PROG_CAP_STREAM        (1U << 5)
@@ -38,9 +39,10 @@ extern "C" {
 /* Bus modes for PROG_SUB_ENTER */
 typedef enum
 {
-    PROG_BUS_NONE = 0U,
-    PROG_BUS_SPI  = 1U,
-    PROG_BUS_I2C  = 2U,
+    PROG_BUS_NONE    = 0U,
+    PROG_BUS_SPI     = 1U,
+    PROG_BUS_I2C     = 2U,
+    PROG_BUS_ISD2360 = 3U,
 } prog_bus_mode_t;
 
 /* Sub-command IDs under ID_DAP_Vendor2 (0x82) */
@@ -64,6 +66,13 @@ typedef enum
     PROG_SUB_I2C_READ  = 0x21U,
     PROG_SUB_I2C_WRITE = 0x22U,
     PROG_SUB_I2C_CRC32 = 0x23U,
+
+    /* ISD2360 Voice IC commands (0x30..0x3F) */
+    PROG_SUB_ISD_XFER         = 0x30U,
+    PROG_SUB_ISD_READ_STREAM  = 0x31U,
+    PROG_SUB_ISD_WRITE_STREAM = 0x32U,
+    PROG_SUB_ISD_CRC32        = 0x33U,
+    PROG_SUB_ISD_WAIT_STATUS  = 0x34U,
 } prog_sub_cmd_t;
 
 /* Programmer status codes */
@@ -78,6 +87,7 @@ typedef enum
     PROG_STATUS_ERR_ABORT   = 0x06U,
     PROG_STATUS_ERR_USB     = 0x07U,
     PROG_STATUS_ERR_UNSUP   = 0x08U,
+    PROG_STATUS_ERR_CHIP    = 0x09U,
 } prog_status_t;
 
 /* Pin control flags for PROG_SUB_SET_PIN */
@@ -88,6 +98,12 @@ typedef enum
 #define PROG_SPI_FLAG_KEEP_CS    (1U << 0)
 #define PROG_ENTER_FLAG_RST_LOW  (1U << 0)
 #define PROG_ENTER_FLAG_RST_HIGH (1U << 1)
+
+/* ISD2360 transfer and stream flags */
+#define PROG_ISD_FLAG_KEEP_CS        (1U << 0)
+#define PROG_ISD_FLAG_WAIT_RDY       (1U << 1)
+#define PROG_ISD_FLAG_FLOW_DELAY     (1U << 2)
+#define PROG_ISD_FLAG_CHECK_MISO_INT (1U << 3)
 
 #ifdef __cplusplus
 }

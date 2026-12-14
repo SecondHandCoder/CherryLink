@@ -21,6 +21,7 @@ target_link_libraries(startup_boot PRIVATE
 add_library(startup_app_debug OBJECT
     startup.c
     gcc/startup_ch32f20x_app.s
+    gcc/syscalls.c
 )
 target_link_libraries(startup_app_debug PRIVATE
     startup_headers
@@ -34,6 +35,7 @@ target_link_libraries(startup_app_debug PRIVATE
 add_library(startup_app_release OBJECT
     startup.c
     gcc/startup_ch32f20x_app.s
+    gcc/syscalls.c
 )
 target_link_libraries(startup_app_release PRIVATE
     startup_headers

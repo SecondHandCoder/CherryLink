@@ -2,6 +2,7 @@
 
 set(APP_SOURCES
     app_main.c
+    app_led.c
     usb_app.c
     usb_desc.c
     usb_dap.c

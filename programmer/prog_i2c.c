@@ -13,6 +13,7 @@
 #if (DAP_PROG != 0)
 
 #include <rtthread.h>
+#include "app_led.h"
 #include "ch32f205_prog_bus.h"
 #include "ch32f20x.h"
 #include "prog_main.h"
@@ -123,6 +124,10 @@ static uint8_t i2c_read_seq(uint8_t base_dev_7b,
         uint8_t send_ack = ((i + 1U) < len) ? 1U : 0U;
         uint8_t b = prog_bus_i2c_read_byte(send_ack);
 
+        if ((i & 0x1FU) == 0U)
+        {
+            app_led_activity();
+        }
         if (out != RT_NULL)
         {
             out[i] = b;
@@ -277,6 +282,8 @@ static uint32_t i2c_cmd_write(const uint8_t *req, uint8_t *resp)
         uint8_t dev = i2c_make_dev_addr(dev_7b, addr_bytes, blk_bits, mem_addr);
         uint8_t ack = 0U;
 
+        app_led_activity();
+
         if (chunk > (uint32_t)(len - offset))
         {
             chunk = (uint32_t)(len - offset);
@@ -353,6 +360,8 @@ static uint32_t i2c_cmd_crc32(const uint8_t *req, uint8_t *resp)
     while (remaining > 0U)
     {
         uint32_t chunk = (remaining > 256U) ? 256U : remaining;
+
+        app_led_activity();
 
         if (prog_is_aborted())
         {

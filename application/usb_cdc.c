@@ -11,6 +11,7 @@
 
 #include "usb_desc.h"
 #include "usb_cdc.h"
+#include "app_led.h"
 #include "ch32f205_cdc_uart.h"
 #include "completion.h"
 #include "rthw.h"
@@ -56,6 +57,8 @@ static volatile uint8_t cdc_usb_out_armed;
 static volatile uint8_t cdc_uart_tx_busy;
 static volatile uint8_t cdc_reconfig_req;
 static volatile uint8_t cdc_usb_connected;
+static volatile uint8_t cdc_prog_suspended;
+static volatile uint8_t cdc_resume_req;
 static struct cdc_line_coding cdc_pending_lc;
 static struct rt_semaphore cdc_tx_sem;
 
@@ -71,6 +74,7 @@ static struct rt_semaphore cdc_rx_sem;
 static struct rt_completion cdc_usb_in_comp;
 #elif (DAP_UART != 0)
 static USB_MEM_ALIGNX uint8_t cdc_dummy_rx_buf[DAP_PACKET_SIZE];
+static volatile uint8_t cdc_prog_suspended;
 #endif
 
 #if CDC_BRIDGE_ENABLE
@@ -82,6 +86,7 @@ static USB_MEM_ALIGNX uint8_t cdc_dummy_rx_buf[DAP_PACKET_SIZE];
  */
 static void usart_send_bydma(const uint8_t *data, uint16_t len)
 {
+    app_led_activity();
     USART_DMA_TX_DIS();
     USART_DMA_TX_BUFFER((uint32_t)data);
     USART_DMA_TX_NUM(len);
@@ -216,6 +221,17 @@ static void cdc_tx_thread(void *arg)
 
     while (1)
     {
+        if (cdc_resume_req)
+        {
+            usb_cdc_resume_from_prog();
+        }
+
+        if (cdc_prog_suspended)
+        {
+            rt_sem_take(&cdc_tx_sem, RT_WAITING_FOREVER);
+            continue;
+        }
+
         if (cdc_reconfig_req)
         {
             struct cdc_line_coding lc;
@@ -306,6 +322,12 @@ static void cdc_rx_thread(void *arg)
         uint32_t avail;
         rt_base_t level;
 
+        if (cdc_prog_suspended)
+        {
+            rt_sem_take(&cdc_rx_sem, RT_WAITING_FOREVER);
+            continue;
+        }
+
         cdc_rx_poll_dma();
 
         level = rt_hw_interrupt_disable();
@@ -372,6 +394,7 @@ static void cdc_rx_thread(void *arg)
                 rt_hw_interrupt_enable(level);
                 continue;
             }
+            app_led_activity();
             wr_ret = usbd_ep_start_write(0, CDC_IN_EP, cdc_usb_in_buf, send_len);
             rt_hw_interrupt_enable(level);
 
@@ -410,6 +433,22 @@ static void usbd_cdc_acm_bulk_out(uint8_t busid, uint8_t ep, uint32_t nbytes)
     (void)ep;
 #if CDC_BRIDGE_ENABLE
     uint8_t slot = cdc_usb_out_idx;
+
+    if (cdc_prog_suspended)
+    {
+        if (cdc_usb_connected)
+        {
+            if (usbd_ep_start_read(busid, CDC_OUT_EP, cdc_tx_buf[slot], DAP_PACKET_SIZE) != 0)
+            {
+                cdc_usb_out_armed = 0U;
+            }
+        }
+        else
+        {
+            cdc_usb_out_armed = 0U;
+        }
+        return;
+    }
 
     if (nbytes == 0U)
     {
@@ -508,6 +547,8 @@ void usb_cdc_thread_init(void)
     cdc_uart_tx_busy = 0U;
     cdc_reconfig_req = 0U;
     cdc_usb_connected = 0U;
+    cdc_prog_suspended = 0U;
+    cdc_resume_req = 0U;
     cdc_pending_lc = g_cdc_lincoding;
     rt_sem_init(&cdc_tx_sem, "cdc_tx", 0, RT_IPC_FLAG_FIFO);
 
@@ -531,6 +572,8 @@ void usb_cdc_thread_init(void)
     {
         rt_thread_startup(tid);
     }
+#elif (DAP_UART != 0)
+    cdc_prog_suspended = 0U;
 #endif
 }
 
@@ -653,7 +696,129 @@ void usbd_cdc_acm_send_break(uint8_t busid, uint8_t intf)
     (void)busid;
     (void)intf;
 #if CDC_BRIDGE_ENABLE
-    usart_send_break();
+    if (!cdc_prog_suspended)
+    {
+        usart_send_break();
+    }
 #endif
 }
 #endif
+
+/**
+ * @brief Suspend CDC USART2/DMA bridge so programmer modes can read RX (PA3) safely.
+ */
+void usb_cdc_suspend_for_prog(void)
+{
+#if CDC_BRIDGE_ENABLE
+    rt_base_t level;
+    uint32_t wait_cnt = 0U;
+
+    if (cdc_prog_suspended != 0U)
+    {
+        PERIPHERAL_GPIO_USART_RX_RCC_EN();
+        USART_RX_TO_FIN();
+        return;
+    }
+
+    cdc_resume_req = 0U;
+    cdc_prog_suspended = 1U;
+
+    while (cdc_uart_tx_busy && (wait_cnt < 20U))
+    {
+        rt_thread_mdelay(1);
+        wait_cnt++;
+    }
+
+    usart_dma_stop();
+
+    level = rt_hw_interrupt_disable();
+    cdc_tx_len[0] = 0U;
+    cdc_tx_len[1] = 0U;
+    cdc_uart_tx_busy = 0U;
+    cdc_uart_tx_idx = cdc_usb_out_idx;
+    cdc_rx_last_pos = 0U;
+    cdc_rx_write_pos = 0U;
+    cdc_rx_read_pos = 0U;
+    rt_hw_interrupt_enable(level);
+
+    PERIPHERAL_GPIO_USART_RX_RCC_EN();
+    USART_RX_TO_FIN();
+#elif (DAP_UART != 0)
+    if (cdc_prog_suspended == 0U)
+    {
+        cdc_prog_suspended = 1U;
+        USART_BASE->CTLR1 &= ~(USART_CTLR1_RE | USART_CTLR1_RXNEIE);
+        (void)USART_BASE->STATR;
+        (void)USART_BASE->DATAR;
+    }
+    PERIPHERAL_GPIO_USART_RX_RCC_EN();
+    USART_RX_TO_FIN();
+#endif
+}
+
+/**
+ * @brief Resume CDC USART2/DMA bridge after exiting programmer mode.
+ */
+void usb_cdc_resume_from_prog(void)
+{
+#if CDC_BRIDGE_ENABLE
+    rt_base_t level;
+
+    if (cdc_prog_suspended == 0U)
+    {
+        return;
+    }
+
+    level = rt_hw_interrupt_disable();
+    cdc_tx_len[0] = 0U;
+    cdc_tx_len[1] = 0U;
+    cdc_uart_tx_busy = 0U;
+    cdc_uart_tx_idx = cdc_usb_out_idx;
+    cdc_rx_last_pos = 0U;
+    cdc_rx_write_pos = 0U;
+    cdc_rx_read_pos = 0U;
+    cdc_reconfig_req = 0U;
+    rt_hw_interrupt_enable(level);
+
+    usb_cdc_dma_init();
+
+    cdc_resume_req = 0U;
+    cdc_prog_suspended = 0U;
+    rt_sem_release(&cdc_tx_sem);
+    rt_sem_release(&cdc_rx_sem);
+#elif (DAP_UART != 0)
+    if (cdc_prog_suspended != 0U)
+    {
+        PERIPHERAL_GPIO_USART_RX_RCC_EN();
+        USART_RX_TO_FIN();
+        (void)USART_BASE->STATR;
+        (void)USART_BASE->DATAR;
+        USART_BASE->CTLR1 |= USART_CTLR1_RE | USART_CTLR1_RXNEIE | USART_CTLR1_UE;
+        cdc_prog_suspended = 0U;
+    }
+#endif
+}
+
+/**
+ * @brief Schedule CDC bridge restoration safely from USB reset ISR.
+ */
+void usb_cdc_request_resume_from_isr(void)
+{
+#if CDC_BRIDGE_ENABLE
+    if (cdc_prog_suspended != 0U)
+    {
+        cdc_resume_req = 1U;
+        rt_sem_release(&cdc_tx_sem);
+    }
+#elif (DAP_UART != 0)
+    if (cdc_prog_suspended != 0U)
+    {
+        PERIPHERAL_GPIO_USART_RX_RCC_EN();
+        USART_RX_TO_FIN();
+        (void)USART_BASE->STATR;
+        (void)USART_BASE->DATAR;
+        USART_BASE->CTLR1 |= USART_CTLR1_RE | USART_CTLR1_RXNEIE | USART_CTLR1_UE;
+        cdc_prog_suspended = 0U;
+    }
+#endif
+}

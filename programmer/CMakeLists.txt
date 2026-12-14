@@ -9,6 +9,7 @@ set(PROG_SOURCES
     prog_main.c
     prog_spi.c
     prog_i2c.c
+    prog_isd.c
 )
 
 add_library(prog_debug OBJECT ${PROG_SOURCES})

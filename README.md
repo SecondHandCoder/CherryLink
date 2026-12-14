@@ -2,7 +2,7 @@
 
 [English](README_EN.md)
 
-基于 **CH32F205 (ARM Cortex-M3)** 的开源高速调试器 / 编程器，集 **CMSIS-DAP（SWD / JTAG）**、**串行存储编程器（25/95 SPI、24 I2C）**、**USB-CDC 虚拟串口** 与 **USB 高速 TF/SD 读卡器** 于一体。
+基于 **CH32F205 (ARM Cortex-M3)** 的开源高速调试器 / 编程器，集 **CMSIS-DAP（SWD / JTAG）**、**串行存储与语音芯片编程器（25/95 SPI、24 I2C、ISD2360）**、**USB-CDC 虚拟串口** 与 **USB 高速 TF/SD 读卡器** 于一体。
 
 ## 参考项目
 
@@ -35,7 +35,7 @@ CherryLink/
 │   └── rtos/           # RT-Thread 板级适配与 Debug FinSH 控制台驱动
 ├── bootloader/         # 8 KB 裸机 WinUSB Bootloader
 ├── cmsis-dap/          # CMSIS-DAP 协议解析、SWD/JTAG 时序及 Vendor 指令分派
-├── programmer/         # 串行存储编程器（SPI / I2C + 片上 CRC32）
+├── programmer/         # 串行存储与语音芯片编程器（SPI / I2C / ISD2360 + 片上 CRC32）
 ├── startup/            # 公共 C 启动代码及 GCC 汇编启动文件（startup/gcc/）
 ├── linker/             # GCC 链接脚本（CherryLinkBoot.lds / CherryLinkApp.lds）
 ├── cmake/              # GCC 工具链配置与 CMake 原生固件合并脚本
@@ -68,7 +68,7 @@ CherryLink/
 ## 版本发布
 
 - **发布地址**：[CherryLink Releases](https://github.com/SecondHandCoder/CherryLink/releases)
-- **版本命名规范**：以日期 `vYYYYMMDD` 作为发布标签与固件产品版本号（当前版本：`v20261207`），可通过 `ID_DAP_Info (0x00)` 查询 `DAP_ID_PRODUCT_FW_VER (0x09)` 获取。
+- **版本命名规范**：以日期 `vYYYYMMDD` 作为发布标签与固件产品版本号（当前版本：`v20261214`），可通过 `ID_DAP_Info (0x00)` 查询 `DAP_ID_PRODUCT_FW_VER (0x09)` 获取。
 
 ## 功能描述
 
@@ -80,12 +80,13 @@ CherryLink/
 4. 完整支持 `ID_DAP_Info` 设备信息查询（`0x01` Vendor、`0x02` Product、`0x03` 24 位 UID 序列号、`0x04` 按通道动态返回 `"2.0.0"` / `"1.2.0"`、`0x09` 产品固件版本 `vYYYYMMDD`）。
 5. **硬件级联高精度时间戳**：片上采用 `TIM2 + TIM3` 硬件级联 32-bit（144 MHz）定时器提供 CMSIS-DAP 时间戳与微秒基准，不占用调试器 DWT 模块。
 
-### 串行存储编程器（SPI / I2C）
+### 串行存储与语音芯片编程器（SPI / I2C / ISD2360）
 
 1. 通过 CMSIS-DAP 扩展指令 `ID_DAP_Vendor2 (0x82)` 复用 WinUSB DAP 批量端点通信，协议版本 `1.0`，支持通过 `PROG_SUB_GET_INFO (0x00)` 动态查询设备能力位掩码。
 2. **25 / 95 系列 SPI Flash & EEPROM（`0x10 ~ 0x14`）**：基于硬件 `SPI2` + `DMA1`（最高 **18 MHz**），支持 `2 × 2048 B` 双缓冲高速流式读写（`0x11` / `0x12`）、扇区/整片擦除及片上硬件 CRC32 校验。
 3. **24 系列 I2C EEPROM（`0x20 ~ 0x23`）**：软件模拟双向 I2C 总线，支持自定义速率读写及片上硬件 CRC32 校验。**注意**：设备端 I2C 引脚无板载上拉电阻，连接目标板时需确保外部已接上拉电阻（推荐 2.2 kΩ ~ 4.7 kΩ 至 `Vref`）。
-4. **目标复位与互斥控制**：支持进入/退出总线模式（`PROG_SUB_ENTER` / `PROG_SUB_EXIT`）与手动控制 `RST` / `CS` 引脚（`PROG_SUB_SET_PIN`），并与 SWD/JTAG 调试端口互斥安全切换，退出后自动恢复高阻态。
+4. **ISD2360 语音芯片烧写（`0x30 ~ 0x34`）**：5 线直连接口（`TCK=SCLK`、`TDI=MOSI`、`TDO=MISO`、`TMS=SSB`、`RX=RDY/BSYB`，`INTB` 悬空），硬件 `SPI2` 运行于 **Mode 3 (`CPOL=1, CPHA=1`)**，支持透传控制、硬件 `RDY` 流控（或微秒延时流控）、MISO `INT` 位实时错误捕获、2 KB 乒乓流式烧写/回读及片上 CRC32 校验。进入 ISD2360 模式时自动互斥 DAP 与暂停 USB-CDC 串口（保留 TF 读卡器正常使用），退出或 USB 复位后自动恢复。
+5. **目标复位与互斥控制**：支持进入/退出总线模式（`PROG_SUB_ENTER` / `PROG_SUB_EXIT`）与手动控制 `RST` / `CS` 引脚（`PROG_SUB_SET_PIN`），并与 SWD/JTAG 调试端口互斥安全切换，退出后自动恢复高阻态。
 
 ### USB-CDC 虚拟串口
 
@@ -105,19 +106,31 @@ CherryLink/
 
 ## 接口描述
 
-| 接口名称 | 调试模式（SWD / JTAG） | 编程器模式（25/95 SPI） | 编程器模式（24 I2C） | 通用 / 串口 |
-| :---: | :---: | :---: | :---: | :---: |
-| RX | - | - | - | 虚拟串口 RX（Debug 为 FinSH RX） |
-| TX | - | - | - | 虚拟串口 TX（Debug 为 FinSH TX） |
-| TDI | JTAG `TDI` | `MOSI` | - | - |
-| TDO | JTAG `TDO` | `MISO` | - | - |
-| TCK | SWD `SWCLK` / JTAG `TCK` | `CLK` | `SCL`（需外部上拉） | - |
-| TMS | SWD `SWDIO` / JTAG `TMS` | `CS#`（低有效） | `SDA`（需外部上拉） | - |
-| RST | 复位脚（`nRST`） | 可选目标板 `nRST` 控制 | 可选目标板 `nRST` 控制 | 开漏输出（10 kΩ 上拉至 `Vref`） |
-| Vref | - | - | - | 参考电压输入（最高 5V，决定电平转换 I/O 电平） |
-| 3.3V | - | - | - | 3.3V 电源输出 |
-| 5V | - | - | - | 5V 电源输出 |
-| GND*2 | - | - | - | 地脚 |
+| 接口名称 | 调试模式（SWD / JTAG） | 编程器模式（25/95 SPI） | 编程器模式（24 I2C） | 编程器模式（ISD2360） | 通用 / 串口 |
+| :---: | :---: | :---: | :---: | :---: | :---: |
+| RX | - | - | - | `RDY/BSYB`（硬件流控，CDC 暂停） | 虚拟串口 RX（Debug 为 FinSH RX） |
+| TX | - | - | - | -（`INTB` 悬空不接） | 虚拟串口 TX（Debug 为 FinSH TX） |
+| TDI | JTAG `TDI` | `MOSI` | - | `MOSI` | - |
+| TDO | JTAG `TDO` | `MISO` | - | `MISO` | - |
+| TCK | SWD `SWCLK` / JTAG `TCK` | `CLK` | `SCL`（需外部上拉） | `SCLK`（SPI Mode 3） | - |
+| TMS | SWD `SWDIO` / JTAG `TMS` | `CS#`（低有效） | `SDA`（需外部上拉） | `SSB`（低有效） | - |
+| RST | 复位脚（`nRST`） | 可选目标板 `nRST` 控制 | 可选目标板 `nRST` 控制 | 可选目标板 `nRST` 控制 | 开漏输出（10 kΩ 上拉至 `Vref`） |
+| Vref | - | - | - | 参考电压（支持 2.4V~5.5V） | 参考电压输入（最高 5V，决定电平转换 I/O 电平） |
+| 3.3V | - | - | - | 3.3V 电源输出 | 3.3V 电源输出 |
+| 5V | - | - | - | 5V 电源输出 | 5V 电源输出 |
+| GND*2 | - | - | - | 地脚 | 地脚 |
+
+## 指示灯状态说明
+
+硬件除 `LED2`（3.3V 电源指示灯常亮）外，板载双色指示灯 `LED1` 由 `CON_LED`（`PC7`，连接/模式指示）与 `STA_LED`（`PC6`，状态/活动指示）组成：
+
+| 功能 / 状态 | `CON_LED` (`PC7`) | `STA_LED` (`PC6`) | 退出 / 恢复 |
+| :---: | :---: | :---: | :--- |
+| **空闲待机** | 灭 | 灭 | 仅 `LED2` 电源灯亮 |
+| **CMSIS-DAP（v2 / v1）** | 常亮 | 10 Hz 闪烁（总线活动）；`HostStatus(Running)` 常亮 | `DAP_Disconnect` / 切出 / USB 复位立即全灭 |
+| **编程器（SPI / I2C / ISD2360）** | 2 Hz 慢闪 | 10 Hz 闪烁（擦/写/读/校验） | `PROG_SUB_EXIT` / USB 复位立即全灭 |
+| **USB-CDC 虚拟串口** | 保持当前主模式 | 10 Hz 闪烁（TX/RX 数据收发） | 停止收发 40 ms 后自动熄灭 |
+| **TF 读卡器（USB-MSC）** | 保持当前主模式 | 10 Hz 闪烁（扇区/流式读写） | 读写结束 40 ms 后自动熄灭 |
 
 ## 硬件文件说明
 

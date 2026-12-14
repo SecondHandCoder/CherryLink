@@ -13,6 +13,9 @@ set(CMSIS_DAP_SOURCES
 )
 
 add_library(cmsis_dap_debug OBJECT ${CMSIS_DAP_SOURCES})
+target_include_directories(cmsis_dap_debug PRIVATE
+    "${CMAKE_SOURCE_DIR}/application"
+)
 target_link_libraries(cmsis_dap_debug PRIVATE
     cmsis_dap_headers
     prog_headers
@@ -26,6 +29,9 @@ target_link_libraries(cmsis_dap_debug PRIVATE
 )
 
 add_library(cmsis_dap_release OBJECT ${CMSIS_DAP_SOURCES})
+target_include_directories(cmsis_dap_release PRIVATE
+    "${CMAKE_SOURCE_DIR}/application"
+)
 target_link_libraries(cmsis_dap_release PRIVATE
     cmsis_dap_headers
     prog_headers

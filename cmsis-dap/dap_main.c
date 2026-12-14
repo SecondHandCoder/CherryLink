@@ -9,6 +9,7 @@
  */
 
 #include "dap_main.h"
+#include "app_led.h"
 #include "ch32f205_dap_config.h"
 #include "swd.h"
 #include "jtag.h"
@@ -249,11 +250,13 @@ static void port_deinit(uint8_t port)
 #if (DAP_SWD != 0)
         case DAP_PORT_SWD:
             dap_swd_deinit();
+            app_led_set_dap_connected(0U);
             break;
 #endif
 #if (DAP_JTAG != 0)
         case DAP_PORT_JTAG:
             dap_jtag_deinit();
+            app_led_set_dap_connected(0U);
             break;
 #endif
 #if (DAP_PROG != 0)
@@ -387,18 +390,12 @@ static void dap_host_status(uint8_t *request, uint8_t *response, dap_transfer_t 
 
     if (status == DAP_DEBUGGER_CONNECTED)
     {
-        if (request[transfer->req_ptr++] & 1U)
-            DAP_LED_CON_SET_ON();
-        else
-            DAP_LED_CON_SET_OFF();
+        app_led_set_dap_connected(request[transfer->req_ptr++] & 1U);
         response[transfer->resp_ptr++] = DAP_OK;
     }
     else if (status == DAP_TARGET_RUNNING)
     {
-        if (request[transfer->req_ptr++] & 1U)
-            DAP_LED_STA_SET_ON();
-        else
-            DAP_LED_STA_SET_OFF();
+        app_led_set_dap_running(request[transfer->req_ptr++] & 1U);
         response[transfer->resp_ptr++] = DAP_OK;
     }
     else
@@ -446,6 +443,7 @@ static void dap_connect(uint8_t *request, uint8_t *response, dap_transfer_t *tra
             port = DAP_PORT_DISABLED;
     }
     dap_info.port = port;
+    app_led_set_dap_connected(((port == DAP_PORT_SWD) || (port == DAP_PORT_JTAG)) ? 1U : 0U);
     response[transfer->resp_ptr++] = port;
 }
 
@@ -462,6 +460,7 @@ static void dap_disconnect(uint8_t *request, uint8_t *response, dap_transfer_t *
 {
     port_deinit(dap_info.port);
     dap_info.port = DAP_PORT_DISABLED;
+    app_led_set_dap_connected(0U);
     response[transfer->resp_ptr++] = DAP_OK;
 }
 
@@ -2038,11 +2037,13 @@ uint16_t dap_request_handler(uint8_t *request, uint8_t *response, uint16_t pkt_s
                 break;
                 case ID_DAP_ResetTarget:
                 {
+                    app_led_activity();
                     dap_reset_target(request, response, &dap_transfer);
                 }
                 break;
                 case ID_DAP_SWJ_Pins:
                 {
+                    app_led_activity();
                     dap_swj_pin(request, response, &dap_transfer);
                 }
                 break;
@@ -2053,6 +2054,7 @@ uint16_t dap_request_handler(uint8_t *request, uint8_t *response, uint16_t pkt_s
                 break;
                 case ID_DAP_SWJ_Sequence:
                 {
+                    app_led_activity();
                     dap_swj_sequence(request, response, &dap_transfer);
                 }
                 break;
@@ -2063,11 +2065,13 @@ uint16_t dap_request_handler(uint8_t *request, uint8_t *response, uint16_t pkt_s
                 break;
                 case ID_DAP_SWD_Sequence:
                 {
+                    app_led_activity();
                     dap_swd_sequence(request, response, &dap_transfer);
                 }
                 break;
                 case ID_DAP_JTAG_Sequence:
                 {
+                    app_led_activity();
                     dap_jtag_sequence(request, response, &dap_transfer);
                 }
                 break;
@@ -2078,6 +2082,7 @@ uint16_t dap_request_handler(uint8_t *request, uint8_t *response, uint16_t pkt_s
                 break;
                 case ID_DAP_JTAG_IDCODE:
                 {
+                    app_led_activity();
                     dap_jtag_idcode(request, response, &dap_transfer);
                 }
                 break;
@@ -2111,6 +2116,7 @@ uint16_t dap_request_handler(uint8_t *request, uint8_t *response, uint16_t pkt_s
                         dap_dummy_transfer(request, response, &dap_transfer);
                         break;
                     }
+                    app_led_activity();
                     response[resp_start++] = dap_transfer.transfer_cnt;
                     response[resp_start++] = dap_transfer.transfer_ack;
                 }
@@ -2143,12 +2149,14 @@ uint16_t dap_request_handler(uint8_t *request, uint8_t *response, uint16_t pkt_s
                         dap_transfer.resp_ptr = resp_start + 3U;
                         break;
                     }
+                    app_led_activity();
                     __UNALIGNED_UINT16_WRITE(response + resp_start, dap_transfer.transfer_cnt);
                     response[resp_start + 2] = dap_transfer.transfer_ack;
                 }
                 break;
                 case ID_DAP_WriteABORT:
                 {
+                    app_led_activity();
                     dap_write_abort(request, response, &dap_transfer);
                 }
                 break;
