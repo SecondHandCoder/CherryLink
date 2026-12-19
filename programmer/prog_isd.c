@@ -438,10 +438,30 @@ static uint32_t isd_cmd_write_stream(const uint8_t *req)
     rx_rem -= cur_len;
 
     prog_bus_spi_cs(1U);
-    isd_status = prog_bus_spi_xfer_byte(opcode);
-    isd_status = isd_send_addr(addr, addr_bytes);
+    if (use_delay == 0U)
+    {
+        dap_delay_cycles(32U);
+        status = isd_wait_rdy_high(timeout_ms);
+    }
+    if (status == PROG_STATUS_OK)
+    {
+        isd_status = prog_bus_spi_xfer_byte(opcode);
+        for (int8_t a = (int8_t)(addr_bytes - 1U); a >= 0; a--)
+        {
+            if (use_delay == 0U)
+            {
+                dap_delay_cycles(32U);
+                status = isd_wait_rdy_high(timeout_ms);
+                if (status != PROG_STATUS_OK)
+                {
+                    break;
+                }
+            }
+            isd_status = prog_bus_spi_xfer_byte((uint8_t)((addr >> ((uint8_t)a * 8U)) & 0xFFU));
+        }
+    }
 
-    while (cur_len > 0U)
+    while ((status == PROG_STATUS_OK) && (cur_len > 0U))
     {
         uint8_t *cur_buf = (cur == 0U) ? buf0 : buf1;
         uint32_t written = 0U;
@@ -474,6 +494,7 @@ static uint32_t isd_cmd_write_stream(const uint8_t *req)
 
             if (use_delay == 0U)
             {
+                dap_delay_cycles(32U);
                 status = isd_wait_rdy_high(timeout_ms);
                 if (status != PROG_STATUS_OK)
                 {
@@ -508,6 +529,7 @@ static uint32_t isd_cmd_write_stream(const uint8_t *req)
             break;
         }
 
+        next_armed = 0U;
         if ((usb_dap_stream_read_wait(&cur_len, ISD_USB_TIMEOUT_MS) != 0) ||
             (cur_len != next_expected))
         {
@@ -520,9 +542,43 @@ static uint32_t isd_cmd_write_stream(const uint8_t *req)
 
     prog_bus_spi_cs(0U);
 
-    if (status == PROG_STATUS_ERR_CHIP)
+    if ((status == PROG_STATUS_ERR_CHIP) || (status == PROG_STATUS_ERR_TIMEOUT))
     {
         isd_read_int_regs(&isd_status, &isd_int);
+    }
+
+    /* Drain any remaining Bulk-OUT payload so host finishes bulkWrite and reads endPkt */
+    if ((status != PROG_STATUS_ERR_USB) && (status != PROG_STATUS_ERR_ABORT) &&
+        (prog_is_aborted() == 0U))
+    {
+        if (next_armed != 0U)
+        {
+            uint32_t armed_len = 0U;
+
+            next_armed = 0U;
+            if ((usb_dap_stream_read_wait(&armed_len, ISD_USB_TIMEOUT_MS) == 0) &&
+                (armed_len == next_expected))
+            {
+                rx_rem -= armed_len;
+            }
+            else
+            {
+                rx_rem = 0U;
+            }
+        }
+
+        while ((rx_rem > 0U) && (prog_is_aborted() == 0U))
+        {
+            uint32_t want = (rx_rem > PROG_STREAM_CHUNK_SIZE) ? PROG_STREAM_CHUNK_SIZE : rx_rem;
+            uint32_t drain_len = 0U;
+
+            if ((usb_dap_stream_read(buf0, want, &drain_len, ISD_USB_TIMEOUT_MS) != 0) ||
+                (drain_len != want))
+            {
+                break;
+            }
+            rx_rem -= drain_len;
+        }
     }
 
     crc = prog_crc32_final(crc);
@@ -665,6 +721,7 @@ static uint32_t isd_cmd_wait_status(const uint8_t *req, uint8_t *resp)
     {
         prog_bus_spi_cs(1U);
         isd_st = prog_bus_spi_xfer_byte(poll_cmd);
+        (void)prog_bus_spi_xfer_byte(0x00U);
         prog_bus_spi_cs(0U);
 
         if ((isd_st & mask) == (expect & mask))
@@ -692,6 +749,7 @@ static uint32_t isd_cmd_wait_status(const uint8_t *req, uint8_t *resp)
 
         prog_bus_spi_cs(1U);
         isd_st = prog_bus_spi_xfer_byte(poll_cmd);
+        (void)prog_bus_spi_xfer_byte(0x00U);
         prog_bus_spi_cs(0U);
 
         if ((isd_st & mask) == (expect & mask))

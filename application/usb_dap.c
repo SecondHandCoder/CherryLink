@@ -167,7 +167,8 @@ static int dap_hid_class_request_handler(uint8_t busid,
 static uint8_t is_prog_stream_cmd(const uint8_t *buf, uint16_t len)
 {
     if ((len >= 2U) && (buf[0] == PROG_CMD_VENDOR_ID) &&
-        ((buf[1] == PROG_SUB_SPI_READ_STREAM) || (buf[1] == PROG_SUB_SPI_WRITE_STREAM)))
+        ((buf[1] == PROG_SUB_SPI_READ_STREAM) || (buf[1] == PROG_SUB_SPI_WRITE_STREAM) ||
+         (buf[1] == PROG_SUB_ISD_READ_STREAM) || (buf[1] == PROG_SUB_ISD_WRITE_STREAM)))
     {
         return 1U;
     }
