@@ -30,8 +30,8 @@ int main(void)
     app_led_init();
     usb_app_thread_init();
     usb_sdcard_preinit();
-    usb_app_interface_init();
     usb_cdc_dma_init();
+    usb_app_interface_init();
     usb_sdcard_init();
     dap_iwatchdog_init();
     rt_thread_idle_sethook(dap_iwdg_reload);

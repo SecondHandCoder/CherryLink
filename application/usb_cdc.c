@@ -56,6 +56,7 @@ static volatile uint8_t cdc_uart_tx_idx;
 static volatile uint8_t cdc_usb_out_armed;
 static volatile uint8_t cdc_uart_tx_busy;
 static volatile uint8_t cdc_reconfig_req;
+static volatile uint8_t cdc_reconfig_active;
 static volatile uint8_t cdc_usb_connected;
 static volatile uint8_t cdc_prog_suspended;
 static volatile uint8_t cdc_resume_req;
@@ -69,6 +70,7 @@ static volatile uint32_t cdc_rx_write_pos;
 static volatile uint32_t cdc_rx_read_pos;
 static volatile uint32_t cdc_rx_overrun;
 static volatile uint8_t cdc_usb_in_need_zlp;
+static volatile uint8_t cdc_usb_in_busy;
 static volatile uint8_t cdc_rx_strip_parity;
 static struct rt_semaphore cdc_rx_sem;
 static struct rt_completion cdc_usb_in_comp;
@@ -95,14 +97,34 @@ static void usart_send_bydma(const uint8_t *data, uint16_t len)
 }
 
 /**
+ * @brief Abort any pending CDC Bulk-IN transfer wait from USB ISR context.
+ */
+static void cdc_usb_in_abort_from_isr(void)
+{
+    cdc_usb_in_need_zlp = 0U;
+    cdc_usb_in_busy = 0U;
+    rt_completion_done(&cdc_usb_in_comp);
+}
+
+/**
  * @brief Sample circular RX DMA counter and advance monotonic RX write index.
  */
 static void cdc_rx_poll_dma(void)
 {
     rt_base_t level = rt_hw_interrupt_disable();
-    uint32_t cntr = USART_DMA_RX_GET_NUM();
-    uint32_t cur_pos = (CDC_RX_BUF_SIZE - cntr) & CDC_RX_BUF_MASK;
-    uint32_t delta = (cur_pos - cdc_rx_last_pos) & CDC_RX_BUF_MASK;
+    uint32_t cntr;
+    uint32_t cur_pos;
+    uint32_t delta;
+
+    if (cdc_reconfig_active || cdc_prog_suspended)
+    {
+        rt_hw_interrupt_enable(level);
+        return;
+    }
+
+    cntr = USART_DMA_RX_GET_NUM();
+    cur_pos = (CDC_RX_BUF_SIZE - cntr) & CDC_RX_BUF_MASK;
+    delta = (cur_pos - cdc_rx_last_pos) & CDC_RX_BUF_MASK;
 
     if (delta > 0U)
     {
@@ -244,6 +266,10 @@ static void cdc_tx_thread(void *arg)
                 wait_cnt++;
             }
 
+            level = rt_hw_interrupt_disable();
+            cdc_reconfig_active = 1U;
+            rt_hw_interrupt_enable(level);
+
             usart_dma_stop();
 
             level = rt_hw_interrupt_disable();
@@ -264,6 +290,7 @@ static void cdc_tx_thread(void *arg)
             dma_param_config(cdc_rx_dma_buf, CDC_RX_BUF_SIZE);
 
             level = rt_hw_interrupt_disable();
+            cdc_reconfig_active = 0U;
             cdc_reconfig_req = 0U;
             rt_hw_interrupt_enable(level);
         }
@@ -391,16 +418,23 @@ static void cdc_rx_thread(void *arg)
             if (!cdc_usb_connected)
             {
                 cdc_usb_in_need_zlp = 0U;
+                cdc_usb_in_busy = 0U;
                 rt_hw_interrupt_enable(level);
                 continue;
             }
+            cdc_usb_in_busy = 1U;
             app_led_activity();
             wr_ret = usbd_ep_start_write(0, CDC_IN_EP, cdc_usb_in_buf, send_len);
+            if (wr_ret != 0)
+            {
+                cdc_usb_in_need_zlp = 0U;
+                cdc_usb_in_busy = 0U;
+            }
             rt_hw_interrupt_enable(level);
 
             if (wr_ret == 0)
             {
-                while (cdc_usb_connected)
+                while (cdc_usb_connected && cdc_usb_in_busy)
                 {
                     if (rt_completion_wait(&cdc_usb_in_comp, rt_tick_from_millisecond(100)) ==
                         RT_EOK)
@@ -412,7 +446,6 @@ static void cdc_rx_thread(void *arg)
             }
             else
             {
-                cdc_usb_in_need_zlp = 0U;
                 rt_thread_mdelay(1);
             }
         }
@@ -507,10 +540,75 @@ static void usbd_cdc_acm_bulk_in(uint8_t busid, uint8_t ep, uint32_t nbytes)
         }
     }
     cdc_usb_in_need_zlp = 0U;
+    cdc_usb_in_busy = 0U;
     rt_completion_done(&cdc_usb_in_comp);
 #else
     (void)busid;
 #endif
+}
+
+/**
+ * @brief Handle USB stack events for CDC data endpoints (clear halt and set interface).
+ *
+ * @param busid USB bus index.
+ * @param event USB event type.
+ * @param arg   Event argument (endpoint address for CLEAR_HALT).
+ */
+static void usb_cdc_notify_handler(uint8_t busid, uint8_t event, void *arg)
+{
+    if (event == USBD_EVENT_EP_CLEAR_HALT)
+    {
+        uint8_t ep = (uint8_t)(uintptr_t)arg;
+
+#if CDC_BRIDGE_ENABLE
+        if (ep == CDC_IN_EP)
+        {
+            cdc_usb_in_abort_from_isr();
+            rt_sem_release(&cdc_rx_sem);
+        }
+        else if (ep == CDC_OUT_EP)
+        {
+            uint8_t slot = cdc_usb_out_idx;
+
+            cdc_usb_out_armed = 0U;
+            if (cdc_usb_connected && !cdc_reconfig_req && (cdc_tx_len[slot] == 0U))
+            {
+                cdc_usb_out_armed = 1U;
+                if (usbd_ep_start_read(busid, CDC_OUT_EP, cdc_tx_buf[slot], DAP_PACKET_SIZE) != 0)
+                {
+                    cdc_usb_out_armed = 0U;
+                }
+            }
+            rt_sem_release(&cdc_tx_sem);
+        }
+#else
+        if (ep == CDC_OUT_EP)
+        {
+            usbd_ep_start_read(busid, CDC_OUT_EP, cdc_dummy_rx_buf, DAP_PACKET_SIZE);
+        }
+#endif
+    }
+    else if (event == USBD_EVENT_SET_INTERFACE)
+    {
+#if CDC_BRIDGE_ENABLE
+        uint8_t slot = cdc_usb_out_idx;
+
+        cdc_usb_in_abort_from_isr();
+        cdc_usb_out_armed = 0U;
+        if (cdc_usb_connected && !cdc_reconfig_req && (cdc_tx_len[slot] == 0U))
+        {
+            cdc_usb_out_armed = 1U;
+            if (usbd_ep_start_read(busid, CDC_OUT_EP, cdc_tx_buf[slot], DAP_PACKET_SIZE) != 0)
+            {
+                cdc_usb_out_armed = 0U;
+            }
+        }
+        rt_sem_release(&cdc_tx_sem);
+        rt_sem_release(&cdc_rx_sem);
+#else
+        usbd_ep_start_read(busid, CDC_OUT_EP, cdc_dummy_rx_buf, DAP_PACKET_SIZE);
+#endif
+    }
 }
 #endif
 
@@ -524,6 +622,7 @@ void usb_cdc_register(uint8_t busid)
 #if (DAP_UART != 0)
     usbd_add_interface(busid, usbd_cdc_acm_init_intf(busid, &cdc_ctrl_intf));
     usbd_add_interface(busid, usbd_cdc_acm_init_intf(busid, &cdc_data_intf));
+    cdc_data_intf.notify_handler = usb_cdc_notify_handler;
     usbd_add_endpoint(busid, &cdc_out_ep);
     usbd_add_endpoint(busid, &cdc_in_ep);
 #else
@@ -546,6 +645,7 @@ void usb_cdc_thread_init(void)
     cdc_usb_out_armed = 0U;
     cdc_uart_tx_busy = 0U;
     cdc_reconfig_req = 0U;
+    cdc_reconfig_active = 0U;
     cdc_usb_connected = 0U;
     cdc_prog_suspended = 0U;
     cdc_resume_req = 0U;
@@ -557,6 +657,7 @@ void usb_cdc_thread_init(void)
     cdc_rx_read_pos = 0U;
     cdc_rx_overrun = 0U;
     cdc_usb_in_need_zlp = 0U;
+    cdc_usb_in_busy = 0U;
     cdc_rx_strip_parity = 0U;
     rt_sem_init(&cdc_rx_sem, "cdc_rx", 0, RT_IPC_FLAG_FIFO);
     rt_completion_init(&cdc_usb_in_comp);
@@ -607,7 +708,10 @@ void usb_cdc_transfer_start(void)
     rt_base_t level = rt_hw_interrupt_disable();
 
     cdc_usb_connected = 1U;
-    if (!cdc_usb_out_armed && (cdc_tx_len[cdc_usb_out_idx] == 0U))
+    cdc_usb_in_need_zlp = 0U;
+    cdc_usb_in_busy = 0U;
+    cdc_usb_out_armed = 0U;
+    if (cdc_tx_len[cdc_usb_out_idx] == 0U)
     {
         uint8_t slot = cdc_usb_out_idx;
 
@@ -622,6 +726,7 @@ void usb_cdc_transfer_start(void)
     {
         rt_hw_interrupt_enable(level);
     }
+    rt_completion_done(&cdc_usb_in_comp);
     rt_sem_release(&cdc_tx_sem);
     rt_sem_release(&cdc_rx_sem);
 #elif (DAP_UART != 0)
@@ -640,6 +745,9 @@ void usb_cdc_usb_reset(void)
     cdc_usb_connected = 0U;
     cdc_usb_out_armed = 0U;
     cdc_usb_in_need_zlp = 0U;
+    cdc_usb_in_busy = 0U;
+    cdc_tx_len[0] = 0U;
+    cdc_tx_len[1] = 0U;
     rt_hw_interrupt_enable(level);
 
     rt_completion_done(&cdc_usb_in_comp);
